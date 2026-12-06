@@ -338,6 +338,10 @@ The blueprint includes an interactive web dashboard for visualizing the architec
 
 **Live Demo**: [https://siteq8.github.io/openshift/gui/](https://siteq8.github.io/openshift/gui/)
 
+### Demo data
+
+The scores, coverage figures, risks and status values in the dashboard are hardcoded samples that only show how the blueprint is meant to be tracked. Every brand, domain and organisation in them is fictional.
+
 Features:
 - Interactive architecture topology viewer
 - PCI DSS compliance tracker with progress indicators
