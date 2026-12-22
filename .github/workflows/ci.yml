@@ -4,19 +4,13 @@ permissions:
   contents: read
 
 jobs:
-  yaml-lint:
+  manifests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install yamllint
-        run: pip install yamllint
-      - name: Lint YAML files
-        run: find . -name '*.yaml' -o -name '*.yml' | xargs yamllint -d relaxed || true
-      - name: Validate HTML
-        run: |
-          python3 -c "
-          from html.parser import HTMLParser
-          p = HTMLParser()
-          with open('gui/index.html') as f: p.feed(f.read())
-          print('HTML: valid')
-          "
+      - name: Install PyYAML and yamllint
+        run: pip install pyyaml yamllint
+      - name: Lint the YAML files
+        run: yamllint -d relaxed $(git ls-files '*.yaml' '*.yml')
+      - name: Check the manifests and the scripts without a cluster
+        run: python3 tests/check.py
