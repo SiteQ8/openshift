@@ -15,7 +15,7 @@ spec:
     - {name: image, type: string, description: "The image by digest, registry/name@sha256:..."}
     - {name: trivy, type: string, description: Image of Trivy in your registry}
     - {name: syft, type: string, description: Image of Syft in your registry}
-    - {name: cosign, type: string, description: Image of Cosign in your registry}
+    - {name: cosign, type: string, description: Image of Cosign 2 in your registry}
   workspaces:
     - {name: sbom, description: A small volume}
     - {name: registry-login, description: A secret with the key config.json}
@@ -93,7 +93,8 @@ spec:
 ---
 # The key pair is made once: cosign generate-key-pair k8s://ci-cd/cosign
 # The option --tlog-upload=false is for Cosign 2. Without it the name of every image you
-# sign is written to a public log.
+# sign is written to a public log. Cosign 3 is giving the option up and takes a signing
+# config instead.
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:

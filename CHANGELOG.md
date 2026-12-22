@@ -32,6 +32,11 @@ what was learned.
 - People sign in through one provider. The second one took a password without a second
   factor
 - The numbers of PCI DSS are those of v4.0.1, and each comes with what is left to you
+- The alerts serve 12.10.5 and not 10.7.2, which is about security controls that stop
+- The limit on requests to the route is counted over ten seconds
+- The Kyverno policies name the versions that act on them, and the pipeline the version of
+  Cosign it is written for
+- `security-audit.sh` takes `restricted-v3`, the SCC of new clusters, for what it is
 
 ### Removed
 

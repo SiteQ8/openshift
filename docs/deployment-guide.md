@@ -68,11 +68,11 @@ Install each operator first, then apply its file. None depends on another.
 | File | Needs | Note |
 | --- | --- | --- |
 | `policies/gatekeeper-templates.yaml`, then `policies/opa-constraints.yaml` | Gatekeeper | Read `oc get constraints` for a week before you change `dryrun` to `deny` |
-| `policies/kyverno-policies.yaml` | Kyverno 1.13 | In place of the project template, or beside it |
+| `policies/kyverno-policies.yaml` | Kyverno 1.13 to 1.19 | In place of the project template, or beside it. Version 1.20 no longer acts on a `ClusterPolicy` |
 | `network/service-mesh.yaml` | OpenShift Service Mesh | Only after both workloads have their sidecar |
 | `monitoring/prometheus-rules.yaml` | Monitoring of user projects | Set `enableUserWorkload: true` in the config map `cluster-monitoring-config`. Edit the map and do not replace it, it holds your other settings |
 | `monitoring/falco-rules.yaml` | Helm | These are values for the chart, the command is in the file |
-| `ci-cd/tekton-pipeline.yaml` | OpenShift Pipelines | Run it with the account `release-checks` |
+| `ci-cd/tekton-pipeline.yaml` | OpenShift Pipelines | Run it with the account `release-checks` and an image of Cosign 2 |
 | `ci-cd/image-signing.yaml` | Sigstore policy controller | Label the namespaces last. From then on, what is not signed does not start |
 | `ci-cd/argocd-config.yaml` | OpenShift GitOps | Its controller needs rights on these kinds: `oc adm policy add-cluster-role-to-user cluster-security-admin -z openshift-gitops-argocd-application-controller -n openshift-gitops` |
 | `disaster-recovery/velero-config.yaml` | OADP | The secret `cloud-credentials` first |

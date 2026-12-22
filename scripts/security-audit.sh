@@ -29,7 +29,7 @@ section "Who holds cluster-admin" clusterrolebindings \
   '.items[] | select(.roleRef.name == "cluster-admin") | .metadata.name as $b | .subjects[]? | "\(.kind) \(if .namespace then .namespace + "/" else "" end)\(.name)  through \($b)"'
 
 section "Pods outside the platform with more than restricted-v2" pods \
-  ".items[] | select(.metadata.namespace | $platform | not) | (.metadata.annotations[\"openshift.io/scc\"] // \"no SCC\") as \$scc | select(\$scc | IN(\"restricted-v2\", \"pci-cde-restricted\") | not) | \"\(.metadata.namespace)/\(.metadata.name)  \(\$scc)\""
+  ".items[] | select(.metadata.namespace | $platform | not) | (.metadata.annotations[\"openshift.io/scc\"] // \"no SCC\") as \$scc | select(\$scc | IN(\"restricted-v2\", \"restricted-v3\", \"pci-cde-restricted\") | not) | \"\(.metadata.namespace)/\(.metadata.name)  \(\$scc)\""
 
 section "Tokens of service accounts that never expire" "secrets --field-selector type=kubernetes.io/service-account-token" \
   ".items[] | select(.metadata.namespace | $platform | not) | \"\(.metadata.namespace)/\(.metadata.name)  for \(.metadata.annotations[\"kubernetes.io/service-account.name\"])\""

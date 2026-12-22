@@ -28,9 +28,9 @@ whole of it, so the last column is not optional.
 | 10.2.1 | The API server records changes, and what people read | `hardening/cluster-hardening.yaml` | The logs of the payment application |
 | 10.3.3 | The check looks whether the audit log leaves the cluster | `scripts/compliance-check.sh` | The place it goes to, and twelve months of it, 10.5.1 |
 | 10.6.2 | The nodes take their time from your servers | `hardening/node/chrony.conf` | The names of those servers |
-| 10.7.2 | Alerts for the CDE | `monitoring/prometheus-rules.yaml` | Somebody who answers them |
-| 11.5.1 | Falco reports a program that does not belong in the CDE | `monitoring/falco-rules.yaml` | Your own list of the programs that do |
+| 11.5.1 | Falco reports a program that does not belong in the CDE | `monitoring/falco-rules.yaml` | Your own list of the programs that do, and something that watches the network traffic, which Falco does not |
 | 12.10.1 | How to bring back etcd and a namespace | `disaster-recovery/dr-runbook.md` | The rest of the response plan, and practice |
+| 12.10.5 | Alerts for the CDE | `monitoring/prometheus-rules.yaml` | Somebody who answers them |
 
 ## Not here
 
@@ -39,6 +39,8 @@ whole of it, so the last column is not optional.
   replace the number itself.
 - **Requirement 5, malicious software.** Falco notices behaviour. It is not an
   anti-malware solution.
+- **A security control that stops, 10.7.2.** Nothing here tells you that Falco, the log
+  forwarder or the admission rules no longer run. Watch them yourself.
 - **Requirement 9**, the building, and most of **requirement 12**, the organisation.
 - **Scans and penetration tests, 11.3 and 11.4.** Nothing here replaces them.
 - **The scope.** With these files in place the whole cluster is still in scope, because its

@@ -32,7 +32,7 @@ metadata:
     haproxy.router.openshift.io/hsts_header: max-age=31536000;includeSubDomains
     haproxy.router.openshift.io/rate-limit-connections: "true"
     haproxy.router.openshift.io/rate-limit-connections.concurrent-tcp: "100"
-    haproxy.router.openshift.io/rate-limit-connections.rate-http: "100" # in three seconds, from one address
+    haproxy.router.openshift.io/rate-limit-connections.rate-http: "100" # in ten seconds, from one address
 spec:
   host: pay.bank.example
   to:

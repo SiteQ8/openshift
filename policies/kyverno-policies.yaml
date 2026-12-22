@@ -1,7 +1,9 @@
-# For clusters that run Kyverno, 1.13 or newer. It does what Gatekeeper does not: it writes
-# objects of its own. Use this file or the project template in hardening/ for the default
-# deny. The template covers projects made with "oc new-project", this covers a namespace
-# made in any way.
+# For clusters that run Kyverno 1.13 to 1.19. From 1.20 on Kyverno still stores a
+# ClusterPolicy and no longer acts on it, so there this file does nothing.
+#
+# It does what Gatekeeper does not: it writes objects of its own. Use this file or the
+# project template in hardening/ for the default deny. The template covers projects made
+# with "oc new-project", this covers a namespace made in any way.
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:

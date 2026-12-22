@@ -70,7 +70,7 @@ Where your account may not read something the check says `UNKNOWN`, and never `P
 | `policies/pod-security.yaml` | The namespaces of the application and of the builds |
 | `policies/network-policies.yaml` | Every connection inside the cluster, one policy for each |
 | `policies/gatekeeper-templates.yaml`, `policies/opa-constraints.yaml` | For Gatekeeper: registries, pinned images, requests and limits, labels. They begin by reporting only |
-| `policies/kyverno-policies.yaml` | For Kyverno: writes the default deny into each new namespace |
+| `policies/kyverno-policies.yaml` | For Kyverno up to 1.19: writes the default deny into each new namespace |
 | `network/egress-firewall.yaml` | The three destinations outside, by name |
 | `network/ingress-config.yaml` | The router and the one public route |
 | `network/service-mesh.yaml` | For Service Mesh: who may call the CDE, by account |
@@ -116,7 +116,7 @@ also runs the scripts against a stand-in for `oc`.
 
 OpenShift Secure Architecture is by [Ali AlEnezi](https://3li.info), a senior security architect in Kuwait who leads security architecture at one of the largest financial institutions in the country and chairs cybersecurity risk committees in the financial sector in Kuwait and the Arabian Gulf.
 
-Its information is used to update his textbook, [Cybersecurity in the Gulf](https://cyberingulf.3li.info/). A mistake found in a setting is corrected in its file with the reason beside it, and the examples of misconfiguration in the cloud chapter are taken from there. It adds:
+Its information is used to update his textbook, [Cybersecurity in the Gulf](https://cyberingulf.3li.info/). A mistake found in a setting is corrected in its file with the reason beside it, and the cloud chapter uses these same mistakes to explain misconfiguration. It adds:
 
 - Seven settings that look like hardening and stop a cluster, each with what it really does (chapter 8, Network and Cloud Security, Residency and Sovereignty)
 - A drawing of one payment through a cluster, with the rule that opens each connection (chapter 11, Security Architecture in Practice)
@@ -131,13 +131,13 @@ Its information is used to update his textbook, [Cybersecurity in the Gulf](http
 
 <a href="https://gulfcyber.3li.info/"><img src="about/books-ar.webp" width="360" align="left" alt="الكتابان واقفان جنبا إلى جنب، المرجع العربي في الأمام والكتاب الإنجليزي خلفه"></a>
 
-ملفات إعداد لعنقود OpenShift يستقبل مدفوعات البطاقات، وهي تتبع عملية دفع واحدة من المتصفح إلى معالج البطاقات، فتفتح الاتصالات التي تحتاجها وتغلق ما سواها.
+ملفات إعداد لعنقود OpenShift يستقبل مدفوعات البطاقات، وهي تتبع عملية دفع واحدة من المتصفح إلى معالج البطاقات، فتفتح الاتصالات التي تحتاج إليها وتغلق ما سواها.
 
 أعدها [علي العنزي](https://3li.info)، وهو مهندس وقيادي في أمن المعلومات يقود هندسة الأمن في إحدى كبرى المؤسسات المالية في الكويت، ويرأس لجانا لمخاطر الأمن السيبراني في القطاع المالي في الكويت والخليج العربي.
 
 تستخدم معلومات الأداة في تحديث كتابه [«المرجع الخليجي الشامل في الأمن السيبراني»](https://gulfcyber.3li.info/).
 
-كل خطأ يظهر في إعداد يصحح في ملفه ويكتب سببه بجانبه، ومن هذه الأخطاء تؤخذ أمثلة الإعداد الخاطئ في فصل الحوسبة السحابية.
+كل خطأ يظهر في إعداد يصحح في ملفه ويكتب سببه بجانبه، وبهذه الأخطاء نفسها يشرح فصل الحوسبة السحابية الإعداد الخاطئ.
 
 - جدول يضع أمام كل متطلب من PCI DSS الملف الذي يخدمه وما يبقى على الجهة أن تعمله (الفصل 4، الحوكمة والسياسات والأطر والامتثال)
 - سبعة إعدادات تبدو تحصينا وهي توقف العنقود، ومع كل إعداد ما يفعله حقا (الفصل 10، أمن الحوسبة السحابية)
