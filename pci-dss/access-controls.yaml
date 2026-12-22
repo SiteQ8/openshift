@@ -1,52 +1,27 @@
-# =============================================================================
-# PCI DSS Access Controls
-# Author: Ali AlEnezi (@SiteQ8)
-# Standard: PCI DSS v4.0 Req 7, 8
-# =============================================================================
-
----
-# PCI CDE RoleBinding - Only authorized personnel
+# Who gets into the CDE. The roles are explained in rbac/cluster-roles.yaml. No role here
+# allows a shell in a pod: RBAC has no rule that forbids, so it is enough that nobody is
+# given pods/exec, and the check script looks for anyone who was.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: pci-cde-admin-binding
-  namespace: pci-cde
-  annotations:
-    pci-dss/access-review-date: "2026-03-01"
-    pci-dss/next-review-date: "2026-06-01"
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: pci-cde-admin
-subjects:
-  - kind: Group
-    apiGroup: rbac.authorization.k8s.io
-    name: pci-admin-team
-
----
-# Deny exec into PCI CDE pods
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: deny-pod-exec
-  namespace: pci-cde
-rules:
-  - apiGroups: [""]
-    resources: ["pods/exec", "pods/attach"]
-    verbs: []
-
----
-# PCI CDE viewer (audit team)
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: pci-audit-viewer
+  name: cde-operators
   namespace: pci-cde
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: namespace-viewer
+  name: pci-cde-operator
 subjects:
-  - kind: Group
-    apiGroup: rbac.authorization.k8s.io
-    name: pci-audit-team
+  - {kind: Group, apiGroup: rbac.authorization.k8s.io, name: cde-operators}
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: auditors-view
+  namespace: pci-cde
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - {kind: Group, apiGroup: rbac.authorization.k8s.io, name: audit-team}

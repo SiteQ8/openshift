@@ -1,65 +1,41 @@
-#!/bin/bash
-# =============================================================================
-# OpenShift Security Posture Audit Script
-# Author: Ali AlEnezi (@SiteQ8)
-# =============================================================================
+#!/usr/bin/env bash
+# Lists what a person has to look at and decide: who holds what, and which workloads stand
+# out. It reads and changes nothing. PCI DSS 7.2.4 asks for such a review every six months.
+#
+#   scripts/security-audit.sh > review-2027-01.txt
+set -uo pipefail
 
-set -euo pipefail
-
-echo "╔══════════════════════════════════════════════════════════════╗"
-echo "║          OpenShift Security Posture Audit v2.0              ║"
-echo "║                   Author: Ali AlEnezi                       ║"
-echo "╚══════════════════════════════════════════════════════════════╝"
-echo ""
-
-echo "[*] Cluster Information"
-echo "    API Server: $(oc whoami --show-server)"
-echo "    User: $(oc whoami)"
-echo "    Version: $(oc version -o json 2>/dev/null | jq -r '.openshiftVersion // "unknown"')"
-echo ""
-
-echo "[*] RBAC Audit - Cluster Admin Bindings"
-echo "    Users/Groups with cluster-admin:"
-oc get clusterrolebindings -o json | \
-  jq -r '.items[] | select(.roleRef.name=="cluster-admin") | .subjects[]? | "    - \(.kind): \(.name)"'
-echo ""
-
-echo "[*] Service Account Audit"
-echo "    Service accounts with automountServiceAccountToken:"
-oc get serviceaccounts --all-namespaces -o json | \
-  jq -r '.items[] | select(.automountServiceAccountToken != false) | "    - \(.metadata.namespace)/\(.metadata.name)"' | head -20
-echo "    (showing first 20)"
-echo ""
-
-echo "[*] Pod Security Audit"
-echo "    Pods running as root (non-system namespaces):"
-oc get pods --all-namespaces -o json | \
-  jq -r '.items[] | select(.metadata.namespace | startswith("openshift-") | not) | select(.metadata.namespace | startswith("kube-") | not) | select(.spec.securityContext.runAsNonRoot != true) | "    - \(.metadata.namespace)/\(.metadata.name)"' | head -20
-echo ""
-
-echo "[*] Network Policy Coverage"
-for ns in $(oc get namespaces -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep -v '^openshift-' | grep -v '^kube-'); do
-  NP_COUNT=$(oc get networkpolicies -n "$ns" --no-headers 2>/dev/null | wc -l)
-  if [ "$NP_COUNT" -eq 0 ]; then
-    echo "    ⚠ $ns: NO network policies"
-  else
-    echo "    ✓ $ns: $NP_COUNT policies"
-  fi
+for tool in oc jq; do
+  command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 2; }
 done
-echo ""
+oc whoami >/dev/null 2>&1 || { echo "Not signed in to a cluster. Run oc login first." >&2; exit 2; }
 
-echo "[*] Certificate Expiry Check"
-oc get certificates --all-namespaces -o json 2>/dev/null | \
-  jq -r '.items[] | "    - \(.metadata.namespace)/\(.metadata.name): Expires \(.status.notAfter // "unknown")"' || \
-  echo "    cert-manager not installed or no certificates found"
-echo ""
+platform='test("^(default|openshift|openshift-.*|kube-.*)$")'
 
-echo "[*] Image Registry Sources"
-echo "    Unique registries in use:"
-oc get pods --all-namespaces -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' | \
-  sed 's|/.*||' | sort -u | while read reg; do
-    echo "    - $reg"
-  done
-echo ""
+# title, resource, filter for jq
+section() {
+  echo
+  echo "$1"
+  local data out
+  if ! data=$(oc get $2 -A -o json 2>/dev/null); then echo "  could not be read with this account"; return; fi
+  out=$(jq -r "$3" <<<"$data" | sort -u)
+  if [ -z "$out" ]; then echo "  none"; else sed 's/^/  /' <<<"$out"; fi
+}
 
-echo "Audit complete: $(date)"
+echo "Cluster: $(oc whoami --show-server)"
+echo "Date:    $(date -u '+%Y-%m-%d %H:%M UTC')"
+
+section "Who holds cluster-admin" clusterrolebindings \
+  '.items[] | select(.roleRef.name == "cluster-admin") | .metadata.name as $b | .subjects[]? | "\(.kind) \(if .namespace then .namespace + "/" else "" end)\(.name)  through \($b)"'
+
+section "Pods outside the platform with more than restricted-v2" pods \
+  ".items[] | select(.metadata.namespace | $platform | not) | (.metadata.annotations[\"openshift.io/scc\"] // \"no SCC\") as \$scc | select(\$scc | IN(\"restricted-v2\", \"pci-cde-restricted\") | not) | \"\(.metadata.namespace)/\(.metadata.name)  \(\$scc)\""
+
+section "Tokens of service accounts that never expire" "secrets --field-selector type=kubernetes.io/service-account-token" \
+  ".items[] | select(.metadata.namespace | $platform | not) | \"\(.metadata.namespace)/\(.metadata.name)  for \(.metadata.annotations[\"kubernetes.io/service-account.name\"])\""
+
+section "Routes without TLS" routes.route.openshift.io \
+  '.items[] | select(.spec.tls == null) | "\(.metadata.namespace)/\(.metadata.name)  \(.spec.host)"'
+
+section "Registries that images outside the platform come from" pods \
+  ".items[] | select(.metadata.namespace | $platform | not) | .spec.containers[].image | if test(\"^[^/]+[.:][^/]*/\") then split(\"/\")[0] else \"no registry in the name of the image\" end"

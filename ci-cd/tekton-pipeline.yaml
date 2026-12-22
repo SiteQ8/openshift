@@ -1,241 +1,120 @@
-# =============================================================================
-# Tekton Secure CI/CD Pipeline
-# Author: Ali AlEnezi (@SiteQ8)
-# Standard: PCI DSS v4.0 Req 6 - Secure Development
-# =============================================================================
-
----
-apiVersion: tekton.dev/v1beta1
+# The checks between a build and a release, for OpenShift Pipelines. They run on an image
+# that is built and pushed already, named by its digest: scan it, write down what is in it,
+# sign it. An image with a serious fault that has a fix is not signed, and one that is not
+# signed does not start (image-signing.yaml).
+#
+# The three tools are images as well, and they see your registry login. Mirror them into
+# your own registry and name them by digest when you start the pipeline.
+apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
-  name: secure-build-pipeline
+  name: release-checks
   namespace: ci-cd
-  labels:
-    compliance.pci-dss/requirement: "6.2.1,6.2.3,6.3.1"
 spec:
   params:
-    - name: git-url
-      type: string
-    - name: git-revision
-      type: string
-      default: main
-    - name: image-name
-      type: string
-    - name: image-tag
-      type: string
+    - {name: image, type: string, description: "The image by digest, registry/name@sha256:..."}
+    - {name: trivy, type: string, description: Image of Trivy in your registry}
+    - {name: syft, type: string, description: Image of Syft in your registry}
+    - {name: cosign, type: string, description: Image of Cosign in your registry}
   workspaces:
-    - name: shared-workspace
-    - name: git-credentials
-    - name: registry-credentials
-    - name: cosign-keys
-
+    - {name: sbom, description: A small volume}
+    - {name: registry-login, description: A secret with the key config.json}
   tasks:
-    # Step 1: Clone source code
-    - name: git-clone
-      taskRef:
-        name: git-clone
-        kind: ClusterTask
+    - name: scan
+      taskRef: {name: scan-image}
       params:
-        - name: url
-          value: $(params.git-url)
-        - name: revision
-          value: $(params.git-revision)
+        - {name: image, value: $(params.image)}
+        - {name: tool, value: $(params.trivy)}
       workspaces:
-        - name: output
-          workspace: shared-workspace
-        - name: basic-auth
-          workspace: git-credentials
-
-    # Step 2: Static Application Security Testing (SAST)
-    - name: sast-scan
-      taskRef:
-        name: sast-semgrep
-      runAfter: ["git-clone"]
+        - {name: registry-login, workspace: registry-login}
+    - name: list-contents
+      runAfter: [scan]
+      taskRef: {name: write-sbom}
       params:
-        - name: scan-path
-          value: "$(workspaces.source.path)"
+        - {name: image, value: $(params.image)}
+        - {name: tool, value: $(params.syft)}
       workspaces:
-        - name: source
-          workspace: shared-workspace
-
-    # Step 3: Secret Detection
-    - name: secret-detection
-      taskRef:
-        name: detect-secrets
-      runAfter: ["git-clone"]
+        - {name: sbom, workspace: sbom}
+        - {name: registry-login, workspace: registry-login}
+    - name: sign
+      runAfter: [list-contents]
+      taskRef: {name: sign-image}
+      params:
+        - {name: image, value: $(params.image)}
+        - {name: tool, value: $(params.cosign)}
       workspaces:
-        - name: source
-          workspace: shared-workspace
-
-    # Step 4: Build container image
-    - name: build-image
-      taskRef:
-        name: buildah
-        kind: ClusterTask
-      runAfter: ["sast-scan", "secret-detection"]
-      params:
-        - name: IMAGE
-          value: "$(params.image-name):$(params.image-tag)"
-        - name: DOCKERFILE
-          value: Dockerfile
-        - name: TLSVERIFY
-          value: "true"
-      workspaces:
-        - name: source
-          workspace: shared-workspace
-
-    # Step 5: Vulnerability Scanning
-    - name: vulnerability-scan
-      taskRef:
-        name: trivy-scanner
-      runAfter: ["build-image"]
-      params:
-        - name: IMAGE
-          value: "$(params.image-name):$(params.image-tag)"
-        - name: SEVERITY
-          value: "CRITICAL,HIGH"
-        - name: EXIT_CODE
-          value: "1"  # Fail pipeline on CRITICAL/HIGH
-
-    # Step 6: Generate SBOM
-    - name: generate-sbom
-      taskRef:
-        name: syft-sbom
-      runAfter: ["build-image"]
-      params:
-        - name: IMAGE
-          value: "$(params.image-name):$(params.image-tag)"
-        - name: OUTPUT_FORMAT
-          value: "spdx-json"
-
-    # Step 7: Sign container image
-    - name: sign-image
-      taskRef:
-        name: cosign-sign
-      runAfter: ["vulnerability-scan", "generate-sbom"]
-      params:
-        - name: IMAGE
-          value: "$(params.image-name):$(params.image-tag)"
-      workspaces:
-        - name: cosign-keys
-          workspace: cosign-keys
-
-    # Step 8: Push to registry
-    - name: push-image
-      taskRef:
-        name: skopeo-copy
-        kind: ClusterTask
-      runAfter: ["sign-image"]
-      params:
-        - name: srcImageURL
-          value: "docker://$(params.image-name):$(params.image-tag)"
-        - name: destImageURL
-          value: "docker://quay.io/enterprise/$(params.image-name):$(params.image-tag)"
-      workspaces:
-        - name: images-url
-          workspace: registry-credentials
+        - {name: sbom, workspace: sbom}
+        - {name: registry-login, workspace: registry-login}
 
 ---
-# SAST Task Definition (Semgrep)
-apiVersion: tekton.dev/v1beta1
+apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: sast-semgrep
+  name: scan-image
   namespace: ci-cd
 spec:
+  params:
+    - {name: image, type: string}
+    - {name: tool, type: string}
   workspaces:
-    - name: source
-  params:
-    - name: scan-path
-      type: string
+    - {name: registry-login}
   steps:
-    - name: semgrep-scan
-      image: returntocorp/semgrep:latest
-      script: |
-        #!/bin/bash
-        set -e
-        echo "Running SAST scan with Semgrep..."
-        semgrep --config auto --severity ERROR --error \
-          --json --output /tmp/semgrep-results.json \
-          $(params.scan-path) || {
-          echo "SAST scan found critical vulnerabilities!"
-          cat /tmp/semgrep-results.json
-          exit 1
-        }
-        echo "SAST scan passed - no critical findings."
+    # Trivy fetches its list of faults when it starts. Where the build network has no way
+    # out, mirror the list as well and add --db-repository.
+    - name: trivy
+      image: $(params.tool)
+      env:
+        - {name: DOCKER_CONFIG, value: $(workspaces.registry-login.path)}
+      command: [trivy]
+      args: [image, --cache-dir, /tmp/trivy, --severity, "HIGH,CRITICAL", --ignore-unfixed, --exit-code, "1", $(params.image)]
 
 ---
-# Trivy Scanner Task
-apiVersion: tekton.dev/v1beta1
+apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: trivy-scanner
+  name: write-sbom
   namespace: ci-cd
 spec:
   params:
-    - name: IMAGE
-      type: string
-    - name: SEVERITY
-      type: string
-      default: "CRITICAL,HIGH"
-    - name: EXIT_CODE
-      type: string
-      default: "1"
-  steps:
-    - name: trivy-scan
-      image: aquasec/trivy:latest
-      script: |
-        #!/bin/bash
-        trivy image --severity $(params.SEVERITY) \
-          --exit-code $(params.EXIT_CODE) \
-          --format json \
-          --output /tmp/trivy-results.json \
-          $(params.IMAGE)
-        echo "Vulnerability scan completed."
-
----
-# Cosign Image Signing Task
-apiVersion: tekton.dev/v1beta1
-kind: Task
-metadata:
-  name: cosign-sign
-  namespace: ci-cd
-spec:
-  params:
-    - name: IMAGE
-      type: string
+    - {name: image, type: string}
+    - {name: tool, type: string}
   workspaces:
-    - name: cosign-keys
+    - {name: sbom}
+    - {name: registry-login}
   steps:
-    - name: sign-image
-      image: gcr.io/projectsigstore/cosign:v2.2.0
-      script: |
-        #!/bin/bash
-        set -e
-        export COSIGN_KEY=$(workspaces.cosign-keys.path)/cosign.key
-        cosign sign --key $COSIGN_KEY $(params.IMAGE)
-        echo "Image signed successfully: $(params.IMAGE)"
+    # The image of Syft holds nothing but Syft, no shell either, so the step is one command.
+    - name: syft
+      image: $(params.tool)
+      env:
+        - {name: DOCKER_CONFIG, value: $(workspaces.registry-login.path)}
+      command: [/syft]
+      args: [scan, "registry:$(params.image)", -o, "spdx-json=$(workspaces.sbom.path)/sbom.spdx.json"]
 
 ---
-# SBOM Generation Task
-apiVersion: tekton.dev/v1beta1
+# The key pair is made once: cosign generate-key-pair k8s://ci-cd/cosign
+# The option --tlog-upload=false is for Cosign 2. Without it the name of every image you
+# sign is written to a public log.
+apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: syft-sbom
+  name: sign-image
   namespace: ci-cd
 spec:
   params:
-    - name: IMAGE
-      type: string
-    - name: OUTPUT_FORMAT
-      type: string
-      default: "spdx-json"
+    - {name: image, type: string}
+    - {name: tool, type: string}
+  workspaces:
+    - {name: sbom}
+    - {name: registry-login}
+  stepTemplate:
+    env:
+      - {name: DOCKER_CONFIG, value: $(workspaces.registry-login.path)}
   steps:
-    - name: generate-sbom
-      image: anchore/syft:latest
-      script: |
-        #!/bin/bash
-        syft packages $(params.IMAGE) \
-          -o $(params.OUTPUT_FORMAT) \
-          --file /tmp/sbom.json
-        echo "SBOM generated for $(params.IMAGE)"
+    - name: signature
+      image: $(params.tool)
+      command: [cosign]
+      args: [sign, --yes, --tlog-upload=false, --key, "k8s://ci-cd/cosign", $(params.image)]
+    - name: attestation
+      image: $(params.tool)
+      command: [cosign]
+      args: [attest, --yes, --tlog-upload=false, --key, "k8s://ci-cd/cosign", --type, spdxjson, --predicate, $(workspaces.sbom.path)/sbom.spdx.json, $(params.image)]

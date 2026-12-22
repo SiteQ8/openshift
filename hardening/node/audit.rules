@@ -1,0 +1,15 @@
+# What is done to the node itself. The audit log of the API server shows what was asked of
+# the cluster and says nothing about somebody who reached the node another way.
+
+-w /etc/kubernetes/ -p wa -k kubernetes
+-w /etc/crio/ -p wa -k crio
+-w /etc/sysctl.d/ -p wa -k sysctl
+-w /etc/ssh/sshd_config -p wa -k ssh
+-w /etc/sudoers -p wa -k sudo
+-w /etc/sudoers.d/ -p wa -k sudo
+-w /usr/bin/sudo -p x -k sudo
+-w /usr/bin/su -p x -k su
+
+# changes to the clock and to where it is set from, PCI DSS 10.6.3
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time
+-w /etc/chrony.conf -p wa -k time

@@ -1,58 +1,46 @@
-# =============================================================================
-# ArgoCD GitOps Configuration
-# Author: Ali AlEnezi (@SiteQ8)
-# =============================================================================
-
----
-apiVersion: argoproj.io/v1alpha1
-kind: Application
-metadata:
-  name: security-policies
-  namespace: openshift-gitops
-spec:
-  project: security
-  source:
-    repoURL: https://github.com/SiteQ8/openshift.git
-    targetRevision: main
-    path: policies
-  destination:
-    server: https://kubernetes.default.svc
-  syncPolicy:
-    automated:
-      prune: false  # Never auto-delete policies
-      selfHeal: true  # Auto-fix drift
-    syncOptions:
-      - CreateNamespace=false
-      - PrunePropagationPolicy=foreground
-    retry:
-      limit: 3
-      backoff:
-        duration: 5s
-        factor: 2
-        maxDuration: 3m
-
----
+# Keeps the admission and network rules of the cluster as they are in Git, for OpenShift
+# GitOps. Point it at a repository of your own that you control: whoever can write to the
+# repository named here can write rules in your cluster.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: security
   namespace: openshift-gitops
 spec:
-  description: "Security policies and configurations"
+  description: Admission and network rules
   sourceRepos:
-    - https://github.com/SiteQ8/openshift.git
+    - https://git.bank.example/platform/openshift.git
   destinations:
-    - namespace: '*'
-      server: https://kubernetes.default.svc
+    - {server: https://kubernetes.default.svc, namespace: app-production}
+    - {server: https://kubernetes.default.svc, namespace: pci-cde}
+    - {server: https://kubernetes.default.svc, namespace: ci-cd}
   clusterResourceWhitelist:
-    - group: 'networking.k8s.io'
-      kind: 'NetworkPolicy'
-    - group: 'constraints.gatekeeper.sh'
-      kind: '*'
-    - group: 'kyverno.io'
-      kind: '*'
+    - {group: "", kind: Namespace}
+    - {group: templates.gatekeeper.sh, kind: ConstraintTemplate}
+    - {group: constraints.gatekeeper.sh, kind: "*"}
+    - {group: kyverno.io, kind: ClusterPolicy}
   namespaceResourceWhitelist:
-    - group: ''
-      kind: 'ResourceQuota'
-    - group: ''
-      kind: 'LimitRange'
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: policies
+  namespace: openshift-gitops
+spec:
+  project: security
+  source:
+    repoURL: https://git.bank.example/platform/openshift.git
+    targetRevision: main
+    path: policies
+    # leave out the engine that you do not run
+    directory:
+      exclude: kyverno-policies.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: app-production # for what names no namespace of its own
+  syncPolicy:
+    automated:
+      selfHeal: true # a rule changed by hand goes back to what is in Git
+      prune: false # and a file deleted by mistake takes no rule out of the cluster

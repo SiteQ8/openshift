@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Stands in for oc in the tests. It answers from the manifests of this repository, as a
+cluster would after they were applied (CLUSTER=applied), as a cluster just installed
+(CLUSTER=new), or as one where the account may read nothing (CLUSTER=denied)."""
+import json, os, sys, pathlib, yaml
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+STATE = os.environ.get("CLUSTER", "applied")
+args = sys.argv[1:]
+
+
+def fail(text):
+    sys.exit(print(text, file=sys.stderr) or 1)
+
+
+def option(*names):
+    return next((args[i + 1] for i, a in enumerate(args[:-1]) if a in names), None)
+
+
+def manifests():
+    for f in sorted(ROOT.rglob("*.yaml")):
+        if f.name != "falco-rules.yaml" and ".github" not in f.parts:
+            yield from (d for d in yaml.safe_load_all(f.read_text()) if d)
+
+
+def named(kind, name, ns=None, **rest):
+    meta = {"name": name, **({"namespace": ns} if ns else {}), **rest.pop("metadata", {})}
+    return {"kind": kind, "metadata": meta, **rest}
+
+
+# what every cluster has
+objects = [named("Namespace", n) for n in ("default", "kube-system", "openshift-dns", "openshift-monitoring")]
+objects += [
+    named("Node", "worker-1"),
+    named("Pod", "dns-1", "openshift-dns", metadata={"annotations": {"openshift.io/scc": "privileged"}}, spec={"containers": [{"image": "quay.io/openshift-release-dev/ocp@sha256:1"}]}),
+    named("ClusterRoleBinding", "cluster-admins", roleRef={"name": "cluster-admin"}, subjects=[{"kind": "Group", "name": "system:cluster-admins"}, {"kind": "User", "name": "system:admin"}]),
+]
+can_exec = {"users": ["system:admin", "system:serviceaccount:openshift-gitops:controller"], "groups": ["system:cluster-admins", "system:masters"]}
+
+if STATE == "new":
+    objects += [
+        named("APIServer", "cluster", spec={"audit": {"profile": "Default"}}),
+        named("KubeAPIServer", "cluster", status={"conditions": []}),
+        named("OAuth", "cluster", spec={}),
+        named("Secret", "kubeadmin", "kube-system"),
+        named("ClusterRoleBinding", "self-provisioners", roleRef={"name": "self-provisioner"}, subjects=[{"kind": "Group", "name": "system:authenticated:oauth"}]),
+        named("Namespace", "shop"),
+        named("Pod", "web-1", "shop", metadata={"annotations": {"openshift.io/scc": "anyuid"}}, spec={"containers": [{"image": "nginx"}]}),
+        named("Route", "web", "shop", spec={"host": "shop.bank.example"}),
+        named("Secret", "builder-token", "shop", metadata={"annotations": {"kubernetes.io/service-account.name": "builder"}}),
+    ]
+else:
+    objects += list(manifests()) + [
+        named("KubeAPIServer", "cluster", status={"conditions": [{"type": "Encrypted", "reason": "EncryptionCompleted"}]}),
+        named("Node", "cde-1", metadata={"labels": {"node-role.kubernetes.io/pci-cde": ""}}, spec={"taints": [{"key": "pci-cde", "value": "true", "effect": "NoSchedule"}]}),
+        named("ClusterLogForwarder", "all", "openshift-logging", spec={"pipelines": [{"inputRefs": ["application", "audit"]}]}),
+        named("ClusterRoleBinding", "platform-team", roleRef={"name": "cluster-admin"}, subjects=[{"kind": "Group", "name": "platform-team"}]),
+        # the pod that the Deployment of the example would have
+        named("Pod", "payment-service-1", "pci-cde", metadata={"annotations": {"openshift.io/scc": "pci-cde-restricted"}}, spec={"containers": [{"image": "registry.bank.example/payment-service@sha256:0"}]}),
+    ]
+    can_exec["groups"].append("platform-team")
+
+KINDS = {"clusterlogforwarder": "ClusterLogForwarder", "clusterrolebindings": "ClusterRoleBinding", "clusterrolebinding": "ClusterRoleBinding", "egressfirewall": "EgressFirewall", "kubeapiserver": "KubeAPIServer",
+         "namespace": "Namespace", "namespaces": "Namespace", "networkpolicies": "NetworkPolicy", "nodes": "Node", "oauth": "OAuth", "apiserver": "APIServer", "pods": "Pod", "routes": "Route", "secret": "Secret", "secrets": "Secret"}
+
+if args[:1] == ["whoami"]:
+    print("https://api.cluster.bank.example:6443" if "--show-server" in args else "ali")
+elif args[:3] == ["adm", "policy", "who-can"]:
+    fail("Error from server (Forbidden)") if STATE == "denied" else print(json.dumps(can_exec))
+elif args[:1] == ["apply"]:
+    there = {o["metadata"]["name"] for o in objects if o["kind"] == "Namespace"} | {"openshift-config", "openshift-ingress-operator"}
+    missing = False
+    for d in yaml.safe_load_all((ROOT / option("-f")).read_text()):
+        ns = d["metadata"].get("namespace")
+        if ns and ns not in there:
+            print(f'Error from server (NotFound): namespaces "{ns}" not found', file=sys.stderr)
+            missing = True
+        else:
+            print(f'{d["kind"].lower()}/{d["metadata"]["name"]} configured' + (" (server dry run)" if "--dry-run=server" in args else ""))
+    sys.exit(missing)
+elif args[:1] == ["get"]:
+    if STATE == "denied":
+        fail('Error from server (Forbidden): the account "ali" cannot get this resource')
+    resource, name = args[1], args[2] if len(args) > 2 and not args[2].startswith("-") else None
+    if resource.startswith("clusterlogforwarder") and (STATE == "new" or "logging.openshift.io" in resource):
+        fail('error: the server doesn\'t have a resource type "clusterlogforwarder"')
+    found = [o for o in objects if o["kind"] == KINDS[resource.split(".")[0]]]
+    if option("-n"):
+        found = [o for o in found if o["metadata"].get("namespace") == option("-n")]
+    if option("-l"):
+        found = [o for o in found if option("-l") in o["metadata"].get("labels", {})]
+    if name:
+        found = [o for o in found if o["metadata"]["name"] == name]
+        if not found:
+            fail(f'Error from server (NotFound): {resource} "{name}" not found')
+        print(f"{resource}/{name}" if option("-o") == "name" else json.dumps(found[0]))
+    else:
+        print(json.dumps({"kind": "List", "items": found}))
+else:
+    fail("not known to the stand-in: " + " ".join(args))

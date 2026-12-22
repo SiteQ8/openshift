@@ -1,60 +1,79 @@
-# Disaster Recovery Runbook
+# Bringing it back
 
-## Incident Classification
+Two backups, for two different losses. etcd holds every object of the cluster and none of
+the data in its volumes. Velero holds the objects and the volumes of the namespaces you
+name. Practise both, on another cluster, and write down how long it took: that number is
+your recovery time, whatever the plan says.
 
-| Level | Description | Response Time | Escalation |
-|-------|-------------|---------------|------------|
-| P1 - Critical | Full cluster down, PCI data at risk | < 15 min | CISO + CTO immediately |
-| P2 - Major | Partial outage, CDE degraded | < 30 min | Platform Lead + Security Lead |
-| P3 - Minor | Single service affected | < 2 hours | On-call engineer |
-| P4 - Low | Non-critical component failure | Next business day | Team lead |
+## Saving etcd
 
-## Contact List
+On one node of the control plane, before every change of the cluster and every day:
 
-| Role | Name | Contact |
-|------|------|---------|
-| Security Lead | Ali AlEnezi | Site@hotmail.com |
-| Platform Lead | TBD | TBD |
-| On-Call | Rotation | PagerDuty |
+```bash
+oc debug --as-root node/<control-plane-node>
+chroot /host
+/usr/local/bin/cluster-backup.sh /home/core/assets/backup
+```
 
-## Runbook: Full Cluster Recovery
+It writes two files. Copy both off the node, to two different places:
 
-### Phase 1: Assessment (0-15 min)
-1. Confirm the outage scope and impact
-2. Notify incident commander
-3. Activate war room / communication channel
-4. Determine root cause category (infrastructure, security breach, configuration)
+| File | What it is |
+| --- | --- |
+| `snapshot_<time>.db` | etcd |
+| `static_kuberesources_<time>.tar.gz` | The static pods, and with them **the keys that open the snapshot** when etcd is encrypted |
 
-### Phase 2: Containment (15-30 min)
-1. If security breach: isolate affected nodes/namespaces
-2. Preserve evidence (do not destroy logs)
-3. Revoke compromised credentials
-4. Activate secondary site if available
+Do not take the first backup within a day of the installation. The certificates are renewed
+in that time, and the backup would hold the old ones.
 
-### Phase 3: Recovery (30 min - 4 hours)
-1. Provision new infrastructure (Terraform/IaC)
-2. Install OpenShift from saved configuration
-3. Restore etcd from latest verified backup
-4. Wait for ArgoCD to sync all policies
-5. Restore PVC data via Velero
-6. Verify all security controls operational
-7. Run compliance scan
+## Restoring etcd
 
-### Phase 4: Validation (Post-Recovery)
-1. Verify all PCI CDE workloads functional
-2. Confirm network policies enforced
-3. Validate mTLS in service mesh
-4. Check audit logging operational
-5. Run full compliance check script
-6. Notify stakeholders of recovery
+This takes the whole cluster back in time. It is for a control plane that is lost, or for a
+change that nothing else undoes. For one namespace use Velero.
 
-### Phase 5: Post-Incident (Within 48 hours)
-1. Conduct post-mortem meeting
-2. Document root cause analysis
-3. Update runbooks with lessons learned
-4. File PCI DSS incident report if CDE was affected
-5. Schedule follow-up review
+- The backup has to come from the same version of OpenShift, down to the last number
+- The pods keep running while etcd goes back, so what was created since is still there and
+  unknown to the cluster
+- Follow the chapter "Restoring to a previous cluster state" of the documentation for your
+  version, step by step. The script is `/usr/local/bin/cluster-restore.sh`, and its steps
+  have changed between versions
 
----
+Then look at what came back:
 
-*Last Review: March 2026 | Owner: Ali AlEnezi*
+```bash
+oc get nodes
+oc get clusteroperators
+scripts/compliance-check.sh
+```
+
+## Restoring a namespace
+
+The schedules are in `disaster-recovery/velero-config.yaml`: the CDE every four hours, kept
+for 90 days, and the applications every night, kept for 30.
+
+```bash
+oc get backups.velero.io -n openshift-adp
+```
+
+```yaml
+apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: cde-restore
+  namespace: openshift-adp
+spec:
+  backupName: cde-20270101040000
+  includedNamespaces: [pci-cde]
+```
+
+Velero does not overwrite an object that exists. Restore into a namespace that is gone, or
+under another name with `namespaceMapping`, and compare before you move the traffic.
+
+## When it was an attack
+
+A backup may hold what the attacker left. Before you restore:
+
+1. Keep the evidence: the audit log, a copy of the volumes, the nodes that were touched.
+2. Find the first sign, and take a backup from before it.
+3. Change every password and key that was in the cluster. They are in the backup as well.
+4. Tell those who have to be told. The card brands, your acquirer and the regulator each
+   have a time limit, so find out what they are before you need them.

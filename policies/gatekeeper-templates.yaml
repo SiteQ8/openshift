@@ -1,0 +1,145 @@
+# Templates for OPA Gatekeeper. They only define the kinds that opa-constraints.yaml uses,
+# so apply this file first and give Gatekeeper a few seconds to register them.
+#
+# Privileged pods, host access and root are not here: the SCCs and Pod Security refuse
+# those already. These are the rules that OpenShift does not have.
+
+# Images from the registries you name, and from nowhere else.
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: allowedregistries
+spec:
+  crd:
+    spec:
+      names:
+        kind: AllowedRegistries
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            registries:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package allowedregistries
+
+        violation[{"msg": msg}] {
+          container := containers[_]
+          not allowed(container.image)
+          msg := sprintf("%v: the image %v is not from an allowed registry", [container.name, container.image])
+        }
+
+        containers[c] { c := input.review.object.spec.containers[_] }
+        containers[c] { c := input.review.object.spec.initContainers[_] }
+
+        allowed(image) { startswith(image, input.parameters.registries[_]) }
+
+---
+# Images by digest or by a tag that says something. The registry may carry a port, as in
+# registry:5000/app, so only what follows the last slash is looked at.
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: pinnedimages
+spec:
+  crd:
+    spec:
+      names:
+        kind: PinnedImages
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package pinnedimages
+
+        violation[{"msg": msg}] {
+          container := containers[_]
+          not pinned(container.image)
+          msg := sprintf("%v: the image %v has no tag, or the tag latest", [container.name, container.image])
+        }
+
+        containers[c] { c := input.review.object.spec.containers[_] }
+        containers[c] { c := input.review.object.spec.initContainers[_] }
+
+        pinned(image) { contains(image, "@sha256:") }
+        pinned(image) {
+          parts := split(image, "/")
+          name := parts[count(parts) - 1]
+          contains(name, ":")
+          not endswith(name, ":latest")
+        }
+
+---
+# A request for what the scheduler needs and a limit for what can take down a node.
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: requiredresources
+spec:
+  crd:
+    spec:
+      names:
+        kind: RequiredResources
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            requests:
+              type: array
+              items:
+                type: string
+            limits:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package requiredresources
+
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          resource := input.parameters.requests[_]
+          not container.resources.requests[resource]
+          msg := sprintf("%v has no request for %v", [container.name, resource])
+        }
+
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          resource := input.parameters.limits[_]
+          not container.resources.limits[resource]
+          msg := sprintf("%v has no limit for %v", [container.name, resource])
+        }
+
+---
+# Labels that a namespace has to carry.
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: requiredlabels
+spec:
+  crd:
+    spec:
+      names:
+        kind: RequiredLabels
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            labels:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package requiredlabels
+
+        violation[{"msg": msg}] {
+          label := input.parameters.labels[_]
+          not input.review.object.metadata.labels[label]
+          msg := sprintf("the label %v is missing", [label])
+        }

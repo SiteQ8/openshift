@@ -1,256 +1,54 @@
-# OpenShift Enterprise Secure Architecture - Detailed Overview
+# How the cluster is laid out
 
-## 1. Architecture Principles
+![One payment through the cluster](flows.svg)
 
-### 1.1 Zero Trust Model
-Every request is authenticated, authorized, and encrypted regardless of origin. No implicit trust is granted based on network location, user identity, or device status.
+The example is a payment page. `web` takes the order and `payment-service` handles the
+card. They live in two namespaces because they are not trusted alike, and everything else
+follows from that.
 
-**Core Tenets:**
-- Never trust, always verify
-- Assume breach mentality
-- Least privilege access
-- Microsegmentation everywhere
-- Continuous verification and monitoring
+## The connections
 
-### 1.2 Defense in Depth (7 Layers)
+What is not in this table does not get through.
 
-```
-Layer 7 ─ Application Security    → WAF, RASP, Input Validation
-Layer 6 ─ Container Security      → Image Scanning, Runtime Protection
-Layer 5 ─ Orchestration Security  → RBAC, PSP/SCC, Admission Control
-Layer 4 ─ Network Security        → NetworkPolicy, mTLS, Egress Control
-Layer 3 ─ Host Security           → RHCOS Hardening, SELinux, Seccomp
-Layer 2 ─ Data Security           → Encryption at Rest/Transit, KMS
-Layer 1 ─ Infrastructure Security → Cloud IAM, VPC, Security Groups
-```
+| | From and to | Port | Opened by |
+| --- | --- | --- | --- |
+| 1 | Browser to router | 443 | The route `web` in `network/ingress-config.yaml` |
+| 2 | Router to `web` | 8443 | `web-from-router` |
+| 3 | `web` to `payment-service` | 8443 | `web-to-payment` on one side and `payment-from-web` on the other |
+| 4 | `payment-service` to the card processor | 443 | `payment-to-outside`, then the egress firewall by name |
+| 5 | `payment-service` to Vault | 8200 | The same two |
+| 6 | `payment-service` to the database | 5432 | The same two |
+| 7 | Both to the DNS of the cluster | 5353 | `allow-dns` |
 
-### 1.3 Shared Responsibility Matrix
+The policies are in `policies/network-policies.yaml` and the firewall in
+`network/egress-firewall.yaml`. The build namespace, `ci-cd`, has rules of its own in the
+same file and no connection to the other two.
 
-| Domain | Platform Team | Application Team | Security Team |
-|--------|:------------:|:----------------:|:-------------:|
-| Infrastructure | ● | ○ | ◐ |
-| Cluster Configuration | ● | ○ | ◐ |
-| Namespace Management | ◐ | ● | ◐ |
-| Network Policies | ◐ | ● | ● |
-| Application Security | ○ | ● | ◐ |
-| Vulnerability Management | ◐ | ◐ | ● |
-| Incident Response | ◐ | ◐ | ● |
-| Compliance Auditing | ○ | ○ | ● |
+## Every question is asked twice
 
-● = Primary   ◐ = Shared   ○ = Informed
+Any of these can fail or be set wrong, so none of them is asked alone.
 
----
+| Question | First answer | Second answer |
+| --- | --- | --- |
+| May this pod start? | The SCC, `hardening/scc-profiles.yaml` | Pod Security, the labels of the namespace |
+| May this image start? | Its registry, `policies/opa-constraints.yaml` | Its signature, `ci-cd/image-signing.yaml` |
+| May these two talk? | The network policy, by label | The mesh, by the account of the caller, `network/service-mesh.yaml` |
+| May this leave the cluster? | The network policy, by port | The egress firewall, by name |
+| May this person do that? | The identity provider and its second factor | The role, `rbac/cluster-roles.yaml` |
+| Did somebody do it anyway? | The audit log of the API server | The audit rules on the node, and Falco |
 
-## 2. Infrastructure Layer
+## Who looks after what
 
-### 2.1 Compute Architecture
+| | Platform team | Security team | Developers |
+| --- | --- | --- | --- |
+| Nodes, upgrades, API server, etcd | does | is told | |
+| Network and admission rules | is asked | does | are told |
+| Roles and groups | does | approves | |
+| Images and what is in them | | sets the rules | do |
+| Alerts from the CDE | answers | answers | are asked |
 
-**Control Plane (3 nodes minimum):**
-- Instance type: 4 vCPU, 16 GB RAM, 120 GB SSD (minimum)
-- Dedicated to control plane workloads only
-- Spread across 3 availability zones
-- No user workloads scheduled (taint: `node-role.kubernetes.io/master:NoSchedule`)
+## Not part of it
 
-**Worker Nodes (Auto-scaled):**
-- General workloads: 8 vCPU, 32 GB RAM
-- PCI CDE workloads: Dedicated node pool with taints
-- Infrastructure nodes: Monitoring, logging, router pods
-
-**Infrastructure Nodes (3 nodes):**
-- Router/Ingress pods
-- Monitoring stack (Prometheus, Grafana)
-- Logging stack (Elasticsearch, Fluentd, Kibana)
-- Service mesh control plane
-
-### 2.2 Storage Architecture
-
-| Storage Class | Backend | Encryption | Use Case |
-|--------------|---------|------------|----------|
-| `ocs-storagecluster-ceph-rbd` | ODF/Ceph RBD | LUKS2 AES-256 | Block storage, databases |
-| `ocs-storagecluster-cephfs` | ODF/CephFS | LUKS2 AES-256 | Shared filesystems |
-| `ocs-storagecluster-ceph-rgw` | Ceph Object | SSE-S3 | Object storage, backups |
-
-### 2.3 Operating System: RHCOS
-
-Red Hat CoreOS is an immutable, container-optimized OS:
-- Automatic updates via Machine Config Operator
-- SELinux enforcing mode (mandatory)
-- FIPS 140-2 validated cryptographic modules
-- Read-only root filesystem
-- Minimal attack surface (no SSH by default in production)
-
----
-
-## 3. Cluster Security Architecture
-
-### 3.1 API Server Hardening
-
-```yaml
-# Key API Server Flags
---anonymous-auth=false
---audit-log-maxage=30
---audit-log-maxbackup=10
---audit-log-maxsize=100
---audit-log-path=/var/log/kube-apiserver/audit.log
---encryption-provider-config=/etc/kubernetes/encryption-config.yaml
---enable-admission-plugins=NodeRestriction,PodSecurityPolicy
---profiling=false
---request-timeout=300s
---service-account-lookup=true
---tls-min-version=VersionTLS13
---tls-cipher-suites=TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384,TLS_CHACHA20_POLY1305_SHA256
-```
-
-### 3.2 etcd Security
-
-- **Encryption at rest**: AES-256-GCM for all Kubernetes secrets
-- **mTLS**: Client certificate authentication between API server and etcd
-- **Access Control**: Only API server can communicate with etcd
-- **Backup**: Automated encrypted backups every 6 hours
-- **Defragmentation**: Scheduled maintenance to prevent performance degradation
-
-### 3.3 Admission Control Pipeline
-
-```
-Request → Authentication → Authorization → Mutation Webhooks → Validation Webhooks → Persist
-                                              │                      │
-                                    ┌─────────┴──────┐    ┌────────┴──────────┐
-                                    │ OPA Gatekeeper  │    │ Kyverno Policies  │
-                                    │ - Resource Limits│    │ - Label Standards │
-                                    │ - Image Sources  │    │ - Network Policy  │
-                                    │ - Privilege Deny │    │ - Pod Annotations │
-                                    └────────────────┘    └───────────────────┘
-```
-
----
-
-## 4. Network Security Architecture
-
-### 4.1 Network Zones
-
-```
-┌─────────────────────────────────────────────────────┐
-│ Zone 1: EXTERNAL (Untrusted)                        │
-│   - Public internet traffic                         │
-│   - WAF/DDoS protection layer                       │
-├─────────────────────────────────────────────────────┤
-│ Zone 2: DMZ (Semi-Trusted)                          │
-│   - Ingress controllers, API gateway                │
-│   - TLS termination point                           │
-├─────────────────────────────────────────────────────┤
-│ Zone 3: APPLICATION (Internal)                      │
-│   - Application workloads                           │
-│   - Service mesh (mTLS enforced)                    │
-├─────────────────────────────────────────────────────┤
-│ Zone 4: DATA (Restricted)                           │
-│   - Databases, caches, message queues               │
-│   - Encrypted storage only                          │
-├─────────────────────────────────────────────────────┤
-│ Zone 5: PCI CDE (Highly Restricted)                 │
-│   - Cardholder data processing                      │
-│   - Dedicated nodes, maximum isolation              │
-├─────────────────────────────────────────────────────┤
-│ Zone 6: MANAGEMENT (Isolated)                       │
-│   - Monitoring, logging, CI/CD                      │
-│   - Admin access only                               │
-└─────────────────────────────────────────────────────┘
-```
-
-### 4.2 Traffic Flow Rules
-
-| Source Zone | Destination Zone | Protocol | Allowed |
-|-------------|-----------------|----------|---------|
-| External | DMZ | HTTPS/443 | ✅ |
-| External | Application | Any | ❌ |
-| DMZ | Application | HTTP/8080 | ✅ |
-| Application | Data | DB Ports | ✅ |
-| Application | PCI CDE | mTLS Only | ✅ (Restricted) |
-| PCI CDE | External | None | ❌ |
-| Management | All Zones | Monitoring | ✅ (Read-Only) |
-
----
-
-## 5. Identity & Access Management
-
-### 5.1 Authentication Flow
-
-```
-User/Service → OAuth Server → Identity Provider (LDAP/OIDC/AD)
-                    │
-                    ├── MFA Challenge (TOTP/WebAuthn)
-                    │
-                    ├── Token Issuance (JWT, short-lived)
-                    │
-                    └── RBAC Evaluation → Namespace Access
-```
-
-### 5.2 Role Hierarchy
-
-```
-cluster-admin (Break-Glass Only)
-  └── cluster-security-admin
-       ├── namespace-admin (per team)
-       │    ├── developer (deploy, debug)
-       │    └── viewer (read-only)
-       ├── network-admin
-       ├── storage-admin
-       └── audit-viewer
-```
-
-### 5.3 Privileged Access Management
-
-- **Just-In-Time (JIT)**: Cluster-admin access granted on-demand, auto-expires in 4 hours
-- **Approval Workflow**: Requires 2-person approval for elevated privileges
-- **Session Recording**: All privileged sessions recorded and auditable
-- **Break-Glass**: Emergency access with mandatory post-incident review
-
----
-
-## 6. Monitoring & Incident Response
-
-### 6.1 Security Monitoring Stack
-
-| Component | Purpose | Data Retention |
-|-----------|---------|---------------|
-| Prometheus | Metrics collection, alerting | 15 days (local), 1 year (Thanos) |
-| Grafana | Visualization, dashboards | N/A |
-| Elasticsearch | Log aggregation, search | 90 days (hot), 1 year (cold) |
-| Fluentd | Log collection, forwarding | Buffer only |
-| Jaeger | Distributed tracing | 7 days |
-| Falco | Runtime threat detection | Real-time + forwarded |
-| StackRox/ACS | Container security platform | Configurable |
-
-### 6.2 Incident Response Workflow
-
-```
-Detection → Triage → Containment → Eradication → Recovery → Lessons Learned
-    │          │          │              │            │              │
-  Falco     Severity   Isolate       Patch/Fix    Restore        Post-
-  ACS       Rating     Namespace     Rebuild      Service        Mortem
-  SIEM      Assignment  Revoke       Image        Verify         Update
-                        Access                    Compliance     Runbooks
-```
-
----
-
-## 7. Compliance Continuous Monitoring
-
-### 7.1 Automated Compliance Checks
-
-- **OpenShift Compliance Operator**: CIS Benchmark scanning every 24h
-- **OPA/Gatekeeper Audit**: Policy violation detection in real-time
-- **Trivy Operator**: CVE scanning for all running containers
-- **Custom CronJobs**: PCI DSS specific checks weekly
-
-### 7.2 Evidence Collection
-
-All compliance evidence is automatically collected and stored:
-- API server audit logs → Elasticsearch
-- Node-level audit logs → Centralized syslog
-- Compliance scan results → S3-compatible object storage
-- Access reviews → ServiceNow/Jira integration
-- Change management → Git history (immutable)
-
----
-
-*Document Version: 2.0 | Last Updated: March 2026 | Author: Ali AlEnezi*
+A firewall for web applications, protection against floods of traffic, a log platform, a
+SIEM and the installation of the cluster itself. The examples also leave out storage for
+card data: `payment-service` keeps none in the cluster.

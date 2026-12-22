@@ -1,375 +1,154 @@
-<div align="center">
-
-<img src="docs/screenshots/banner.svg" width="100%" alt="OpenShift Secure Architecture"/>
-
-</div>
-
-# OpenShift Enterprise Secure Architecture Blueprint
-
+<!-- logo -->
 <p align="center">
-  <img src="https://img.shields.io/badge/OpenShift-4.x-EE0000?style=for-the-badge&logo=redhatopenshift&logoColor=white" alt="OpenShift 4.x"/>
-  <img src="https://img.shields.io/badge/PCI--DSS-v4.0-00599C?style=for-the-badge&logo=pci&logoColor=white" alt="PCI DSS v4.0"/>
-  <img src="https://img.shields.io/badge/NIST-800--53-003366?style=for-the-badge" alt="NIST 800-53"/>
-  <img src="https://img.shields.io/badge/CIS-Benchmark-0A66C2?style=for-the-badge" alt="CIS Benchmark"/>
-  <img src="https://img.shields.io/badge/SOC2-Type_II-4A154B?style=for-the-badge" alt="SOC2"/>
-  <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License"/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="about/logo-dark.svg">
+    <img src="about/logo.svg" height="84" alt="OpenShift Secure Architecture">
+  </picture>
 </p>
+<!-- /logo -->
 
-<p align="center">
-  <strong>A production-grade, PCI DSS v4.0 compliant security architecture blueprint for Red Hat OpenShift Container Platform in enterprise environments.</strong>
-</p>
+# OpenShift Secure Architecture
 
----
+Manifests for an OpenShift cluster that takes card payments. They follow one payment from
+the browser to the card processor, open the connections it needs and keep the rest closed.
+Each file says why it is there and which requirement of PCI DSS v4.0.1 it serves.
 
-## Table of Contents
+It is for platform and security engineers who build or review such a cluster. Copy what
+you need, change the names, and try it on a test cluster first.
 
-- [Overview](#overview)
-- [Architecture Diagram](#architecture-diagram)
-- [Repository Structure](#repository-structure)
-- [Quick Start](#quick-start)
-- [Security Domains](#security-domains)
-- [PCI DSS v4.0 Mapping](#pci-dss-v40-mapping)
-- [Interactive GUI](#interactive-gui)
-- [Contributing](#contributing)
-- [Author](#author)
+![One payment through the cluster](docs/flows.svg)
 
----
+## Where to begin
 
-## Overview
+| You want to | Go to |
+| --- | --- |
+| See how the parts fit together | [docs/architecture-overview.md](docs/architecture-overview.md) |
+| Put it in place, and know what each step can break | [docs/deployment-guide.md](docs/deployment-guide.md) |
+| Find the file for a requirement, and what is left to you | [pci-dss/requirement-mapping.md](pci-dss/requirement-mapping.md), or open `gui/index.html` in a browser |
+| Discuss what an attacker would still try | [docs/threat-model.md](docs/threat-model.md) |
+| Bring a cluster or a namespace back | [disaster-recovery/dr-runbook.md](disaster-recovery/dr-runbook.md) |
 
-This blueprint provides a **complete, security architecture** for deploying and operating Red Hat OpenShift Container Platform (OCP 4.x) with full compliance to:
-
-| Standard | Version | Coverage |
-|----------|---------|----------|
-| **PCI DSS** | v4.0 | All 12 Requirements |
-| **NIST SP 800-53** | Rev 5 | High Baseline |
-| **CIS Benchmarks** | OCP 4.x | Level 1 & 2 |
-| **SOC 2 Type II** | 2024 | All Trust Principles |
-| **ISO 27001** | 2022 | Annex A Controls |
-| **MITRE ATT&CK** | v14 | Container Matrix |
-
-### Key Features
-
-- **Zero Trust Architecture**: Network microsegmentation, mTLS everywhere, identity-aware proxy
-- **Defense in Depth**: 7-layer security model from infrastructure to application
-- **Compliance Dashboard**: Interactive GUI for architecture visualization and compliance tracking
-- **GitOps Security**: ArgoCD-driven policy enforcement with OPA/Gatekeeper
-- **Runtime Security**: StackRox/ACS, Falco, and custom admission controllers
-- **Supply Chain Security**: Sigstore, Cosign, SBOM generation, and image provenance
-- **Network Hardening**: Calico/OVN-Kubernetes policies, egress firewalling, service mesh
-- **Data Protection**: Encryption at rest (LUKS2), in transit (TLS 1.3), and in use (SGX)
-
----
-
-## Architecture Diagram
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                        EXTERNAL BOUNDARY                            │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────────────┐   │
-│  │ WAF/DDoS │  │ External │  │   CDN    │  │  DNS Security    │   │
-│  │ (F5/CF)  │  │ LB (HA)  │  │          │  │  (DNSSEC)        │   │
-│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────────┬─────────┘   │
-│       └──────────────┼──────────────┘                │             │
-│                      ▼                               ▼             │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │                    DMZ / INGRESS ZONE                        │   │
-│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────────┐  │   │
-│  │  │ HAProxy      │  │ OpenShift    │  │ Cert Manager     │  │   │
-│  │  │ Ingress Ctrl │  │ Router       │  │ (Let's Encrypt)  │  │   │
-│  │  └──────┬───────┘  └──────┬───────┘  └──────────────────┘  │   │
-│  └─────────┼─────────────────┼─────────────────────────────────┘   │
-│            ▼                 ▼                                      │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │              OPENSHIFT CONTROL PLANE (HA x3)                │   │
-│  │  ┌────────────┐ ┌────────────┐ ┌────────────┐              │   │
-│  │  │ API Server │ │ etcd       │ │ Controller │              │   │
-│  │  │ (RBAC+OPA) │ │ (Encrypted)│ │ Manager    │              │   │
-│  │  └────────────┘ └────────────┘ └────────────┘              │   │
-│  │  ┌────────────┐ ┌────────────┐ ┌────────────┐              │   │
-│  │  │ Scheduler  │ │ OAuth/OIDC │ │ Admission  │              │   │
-│  │  │            │ │ (LDAP/AD)  │ │ Webhooks   │              │   │
-│  │  └────────────┘ └────────────┘ └────────────┘              │   │
-│  └─────────────────────────────────────────────────────────────┘   │
-│                              │                                      │
-│  ┌───────────────────────────┼─────────────────────────────────┐   │
-│  │         WORKER NODE POOL (Auto-scaled, Multi-AZ)            │   │
-│  │                           │                                  │   │
-│  │  ┌───────────┐ ┌─────────┴──────┐ ┌───────────────────┐    │   │
-│  │  │ App Tier  │ │ Service Mesh   │ │ PCI CDE Namespace │    │   │
-│  │  │ Namespace │ │ (Istio/mTLS)   │ │ (Isolated)        │    │   │
-│  │  │           │ │                │ │ ┌───────────────┐  │    │   │
-│  │  │ ┌───────┐ │ │ ┌────────────┐ │ │ │ Payment Pods  │  │    │   │
-│  │  │ │Pod+SC │ │ │ │ Envoy Proxy│ │ │ │ (Hardened)    │  │    │   │
-│  │  │ └───────┘ │ │ └────────────┘ │ │ └───────────────┘  │    │   │
-│  │  └───────────┘ └────────────────┘ └───────────────────────┘  │   │
-│  │                                                              │   │
-│  │  ┌──────────────────────────────────────────────────────┐    │   │
-│  │  │              SECURITY & OBSERVABILITY                 │    │   │
-│  │  │  StackRox/ACS │ Falco │ OPA │ Vault │ Prometheus     │    │   │
-│  │  │  Grafana │ EFK Stack │ Jaeger │ Kyverno │ Trivy       │    │   │
-│  │  └──────────────────────────────────────────────────────┘    │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-│                              │                                      │
-│  ┌───────────────────────────┼─────────────────────────────────┐   │
-│  │              STORAGE & DATA LAYER                            │   │
-│  │  ┌────────────┐ ┌────────┴───┐ ┌────────────────────────┐  │   │
-│  │  │ ODF/Ceph   │ │ etcd       │ │ External DB (Encrypted)│  │   │
-│  │  │ (LUKS2)    │ │ Backup     │ │ PostgreSQL/MySQL       │  │   │
-│  │  └────────────┘ └────────────┘ └────────────────────────┘  │   │
-│  └─────────────────────────────────────────────────────────────┘   │
-│                                                                     │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │              CI/CD & SUPPLY CHAIN SECURITY                   │   │
-│  │  Tekton │ ArgoCD │ Cosign │ Syft/SBOM │ Grype │ Quay       │   │
-│  └─────────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Repository Structure
-
-```
-openshift/
-├── README.md                          # This file
-├── docs/
-│   ├── architecture-overview.md       # Detailed architecture documentation
-│   ├── deployment-guide.md            # Step-by-step deployment guide
-│   ├── threat-model.md                # STRIDE threat modeling
-│   └── compliance-matrix.md           # Full compliance mapping
-├── policies/
-│   ├── network-policies.yaml          # Kubernetes NetworkPolicy manifests
-│   ├── opa-constraints.yaml           # OPA/Gatekeeper constraint templates
-│   ├── kyverno-policies.yaml          # Kyverno cluster policies
-│   └── pod-security.yaml              # Pod Security Standards (Restricted)
-├── hardening/
-│   ├── cluster-hardening.yaml         # CIS Benchmark hardening manifests
-│   ├── node-hardening.sh              # RHCOS node hardening script
-│   ├── etcd-encryption.yaml           # etcd encryption configuration
-│   └── scc-profiles.yaml              # Security Context Constraints
-├── network/
-│   ├── ingress-config.yaml            # Ingress controller hardening
-│   ├── egress-firewall.yaml           # Egress traffic restrictions
-│   ├── service-mesh.yaml              # Istio/OSSM configuration
-│   └── calico-policies.yaml           # Calico network policies
-├── rbac/
-│   ├── cluster-roles.yaml             # Cluster-wide RBAC definitions
-│   ├── namespace-roles.yaml           # Namespace-scoped roles
-│   ├── service-accounts.yaml          # Service account configurations
-│   └── oauth-config.yaml              # OAuth/OIDC integration
-├── monitoring/
-│   ├── prometheus-rules.yaml          # Security alerting rules
-│   ├── grafana-dashboards.json        # Security monitoring dashboards
-│   ├── falco-rules.yaml               # Runtime threat detection
-│   └── audit-policy.yaml              # API server audit configuration
-├── pci-dss/
-│   ├── requirement-mapping.md         # PCI DSS v4.0 control mapping
-│   ├── cde-namespace.yaml             # Cardholder Data Environment setup
-│   ├── encryption-config.yaml         # Data encryption standards
-│   └── access-controls.yaml           # PCI access control policies
-├── ci-cd/
-│   ├── tekton-pipeline.yaml           # Secure CI/CD pipeline
-│   ├── argocd-config.yaml             # GitOps deployment config
-│   ├── image-signing.yaml             # Cosign image signing
-│   └── sbom-generation.yaml           # SBOM with Syft
-├── disaster-recovery/
-│   ├── backup-strategy.md             # Backup and recovery plan
-│   ├── velero-config.yaml             # Velero backup configuration
-│   └── dr-runbook.md                  # DR procedures and runbook
-├── scripts/
-│   ├── compliance-check.sh            # Automated compliance scanner
-│   ├── security-audit.sh              # Security posture audit
-│   └── cluster-bootstrap.sh           # Initial cluster security bootstrap
-├── gui/
-│   └── index.html                     # Interactive Architecture Dashboard
-└── .github/
-    └── workflows/
-        └── security-scan.yml          # CI security scanning workflow
-```
-
----
-
-## Quick Start
-
-### Prerequisites
-
-- Red Hat OpenShift 4.12+ cluster
-- `oc` CLI tool authenticated with cluster-admin
-- HashiCorp Vault instance (for secrets management)
-- Container registry (Quay.io recommended)
-
-### 1. Bootstrap Cluster Security
+## Use it
 
 ```bash
-# Clone the repository
 git clone https://github.com/SiteQ8/openshift.git
 cd openshift
 
-# Run the security bootstrap
-chmod +x scripts/cluster-bootstrap.sh
-./scripts/cluster-bootstrap.sh
+scripts/cluster-bootstrap.sh            # the cluster checks each file, nothing changes
+scripts/cluster-bootstrap.sh --apply    # applies, after you type the address of the cluster
 
-# Verify compliance
-./scripts/compliance-check.sh
+scripts/compliance-check.sh             # what is set and what is not
+scripts/security-audit.sh               # who holds what, for a person to judge
 ```
 
-### 2. Apply Hardening
+The scripts need `oc`, signed in to the cluster, and `jq`. The last two only read. What the
+check prints on a cluster that has just been installed, here from the stand-in cluster of
+the tests:
+
+```
+Sign in
+  FAIL     The account kubeadmin is gone                                    2.2.2
+  FAIL     People sign in through OpenID Connect and no other way           8.4.2
+  FAIL     A session ends after fifteen idle minutes                        8.2.8
+  FAIL     Nobody makes projects for themselves                             7.2.2
+
+Network
+  FAIL     Every namespace starts from a default deny                       1.3.1
+             shop
+  FAIL     Traffic leaves the CDE only to named destinations                1.3.2
+```
+
+Where your account may not read something the check says `UNKNOWN`, and never `PASS`.
+
+## The files
+
+| File | What it does |
+| --- | --- |
+| `hardening/cluster-hardening.yaml` | Audit profile, TLS, encryption of etcd, and what a new project starts with |
+| `hardening/scc-profiles.yaml` | The SCC of the CDE, and who may use it |
+| `hardening/node-hardening.sh` | Writes the MachineConfigs for the kernel settings, audit rules and time servers in `hardening/node/` |
+| `policies/pod-security.yaml` | The namespaces of the application and of the builds |
+| `policies/network-policies.yaml` | Every connection inside the cluster, one policy for each |
+| `policies/gatekeeper-templates.yaml`, `policies/opa-constraints.yaml` | For Gatekeeper: registries, pinned images, requests and limits, labels. They begin by reporting only |
+| `policies/kyverno-policies.yaml` | For Kyverno: writes the default deny into each new namespace |
+| `network/egress-firewall.yaml` | The three destinations outside, by name |
+| `network/ingress-config.yaml` | The router and the one public route |
+| `network/service-mesh.yaml` | For Service Mesh: who may call the CDE, by account |
+| `rbac/cluster-roles.yaml`, `rbac/namespace-roles.yaml` | Roles for the teams |
+| `rbac/service-accounts.yaml` | An account for each workload |
+| `rbac/oauth-config.yaml` | Signing in through OpenID Connect |
+| `pci-dss/cde-namespace.yaml`, `pci-dss/access-controls.yaml` | The cardholder data environment and who gets into it |
+| `pci-dss/payment-service.yaml` | A workload that meets all the rules, to copy from |
+| `monitoring/prometheus-rules.yaml` | Alerts for the CDE |
+| `monitoring/falco-rules.yaml` | Values for the Falco chart, with four rules |
+| `ci-cd/tekton-pipeline.yaml` | Scan an image, list what is in it, sign it |
+| `ci-cd/image-signing.yaml` | Only signed images start |
+| `ci-cd/argocd-config.yaml` | Keeps the rules as they are in Git |
+| `disaster-recovery/velero-config.yaml` | Backups of the namespaces, with OADP |
+
+## Checking the manifests
 
 ```bash
-# Apply CIS Benchmark hardening
-oc apply -f hardening/cluster-hardening.yaml
-
-# Configure etcd encryption
-oc apply -f hardening/etcd-encryption.yaml
-
-# Apply Security Context Constraints
-oc apply -f hardening/scc-profiles.yaml
+python3 tests/check.py
 ```
 
-### 3. Configure Network Security
+It needs no cluster, only Python with PyYAML, `bash` and `jq`. It looks for what a cluster
+would refuse and for what it would accept to its harm: an object written twice, a role
+without verbs, DNS on the wrong port, a policy that opens what the default deny closed. It
+also runs the scripts against a stand-in for `oc`.
 
-```bash
-# Apply network policies
-oc apply -f policies/network-policies.yaml
+## Before you use it
 
-# Configure egress firewall
-oc apply -f network/egress-firewall.yaml
+- This version has been through that check and not through a running cluster. Begin with
+  `scripts/cluster-bootstrap.sh`, which changes nothing, on a cluster you can afford to lose
+- Use it only on clusters you own or have written permission to change
+- It does not make a cluster compliant by itself. The mapping says for each requirement what
+  is left to you, and names those it does not touch
+- It is independent work and represents neither Red Hat nor the PCI Security Standards
+  Council
+- If you applied an earlier version, read [CHANGELOG.md](CHANGELOG.md) first. Some of its
+  settings have to be taken back
 
-# Deploy service mesh
-oc apply -f network/service-mesh.yaml
-```
+<!-- about -->
+## The author and the book
 
-### 4. Enable Monitoring
+<a href="https://cyberingulf.3li.info/"><img src="about/books-en.webp" width="360" align="right" alt="The two books standing side by side, the English textbook in front and the Arabic reference behind it"></a>
 
-```bash
-# Deploy Prometheus rules
-oc apply -f monitoring/prometheus-rules.yaml
+OpenShift Secure Architecture is by [Ali AlEnezi](https://3li.info), a senior security architect in Kuwait who leads security architecture at one of the largest financial institutions in the country and chairs cybersecurity risk committees in the financial sector in Kuwait and the Arabian Gulf.
 
-# Deploy Falco runtime security
-oc apply -f monitoring/falco-rules.yaml
-```
+Its information is used to update his textbook, [Cybersecurity in the Gulf](https://cyberingulf.3li.info/). A mistake found in a setting is corrected in its file with the reason beside it, and the examples of misconfiguration in the cloud chapter are taken from there. It adds:
 
-### 5. Launch Interactive Dashboard
+- Seven settings that look like hardening and stop a cluster, each with what it really does (chapter 8, Network and Cloud Security, Residency and Sovereignty)
+- A drawing of one payment through a cluster, with the rule that opens each connection (chapter 11, Security Architecture in Practice)
+- A table that sets beside each requirement of PCI DSS the file that serves it and what the organisation still has to do (chapter 17, Financial Services Security)
+- The etcd backup and the file beside it that holds its key, and why the two are kept apart (chapter 23, Cyber Resilience and National Strategy)
 
-Open `gui/index.html` in your browser or visit the [GitHub Pages site](https://siteq8.github.io/openshift/).
+<br clear="both">
 
----
+<div dir="rtl">
 
-## Security Domains
+## عن الأداة والكتاب
 
-### 1. Infrastructure Security
-- RHCOS immutable operating system with SELinux enforcing
-- FIPS 140-2/3 cryptographic modules enabled
-- Secure boot with TPM 2.0 attestation
-- Node auto-patching with Machine Config Operator
+<a href="https://gulfcyber.3li.info/"><img src="about/books-ar.webp" width="360" align="left" alt="الكتابان واقفان جنبا إلى جنب، المرجع العربي في الأمام والكتاب الإنجليزي خلفه"></a>
 
-### 2. Cluster Hardening
-- CIS Benchmark Level 2 compliance
-- etcd encryption with AES-256-GCM
-- API server audit logging (full request/response)
-- Admission controllers (OPA Gatekeeper + Kyverno)
+ملفات إعداد لعنقود OpenShift يستقبل مدفوعات البطاقات، وهي تتبع عملية دفع واحدة من المتصفح إلى معالج البطاقات، فتفتح الاتصالات التي تحتاجها وتغلق ما سواها.
 
-### 3. Identity & Access Management
-- OIDC/LDAP/Active Directory integration
-- Multi-factor authentication (MFA) enforcement
-- Just-In-Time (JIT) privileged access
-- Service account token auto-rotation
+أعدها [علي العنزي](https://3li.info)، وهو مهندس وقيادي في أمن المعلومات يقود هندسة الأمن في إحدى كبرى المؤسسات المالية في الكويت، ويرأس لجانا لمخاطر الأمن السيبراني في القطاع المالي في الكويت والخليج العربي.
 
-### 4. Network Security
-- Zero Trust network model with microsegmentation
-- Mutual TLS (mTLS) via service mesh for all east-west traffic
-- Egress traffic whitelisting and inspection
-- Network Policy enforcement at namespace boundaries
+تستخدم معلومات الأداة في تحديث كتابه [«المرجع الخليجي الشامل في الأمن السيبراني»](https://gulfcyber.3li.info/).
 
-### 5. Supply Chain Security
-- Image signing with Cosign/Sigstore
-- SBOM generation with Syft for every build
-- Vulnerability scanning with Trivy + Grype
-- Trusted registry enforcement (Quay.io)
+كل خطأ يظهر في إعداد يصحح في ملفه ويكتب سببه بجانبه، ومن هذه الأخطاء تؤخذ أمثلة الإعداد الخاطئ في فصل الحوسبة السحابية.
 
-### 6. Runtime Security
-- Red Hat ACS (StackRox) for runtime detection
-- Falco for syscall-level monitoring
-- Read-only root filesystem enforcement
-- Seccomp and AppArmor profiles
+- جدول يضع أمام كل متطلب من PCI DSS الملف الذي يخدمه وما يبقى على الجهة أن تعمله (الفصل 4، الحوكمة والسياسات والأطر والامتثال)
+- سبعة إعدادات تبدو تحصينا وهي توقف العنقود، ومع كل إعداد ما يفعله حقا (الفصل 10، أمن الحوسبة السحابية)
+- رسم لعملية دفع واحدة داخل العنقود، ومع كل اتصال القاعدة التي تفتحه (الفصل 13، المعمارية الأمنية)
+- نسخة etcd الاحتياطية والملف الذي يحمل مفتاحها، ولماذا يحفظ كل منهما في مكان (الفصل 16، استمرارية الأعمال والتعافي من الكوارث)
 
-### 7. Data Protection
-- Encryption at rest (LUKS2 for ODF, etcd encryption)
-- Encryption in transit (TLS 1.3 minimum)
-- HashiCorp Vault for secrets management
-- Automated key rotation policies
+<br clear="both">
 
----
+</div>
+<!-- /about -->
 
-## PCI DSS v4.0 Mapping
+## Licence
 
-| PCI DSS Requirement | OpenShift Implementation | Status |
-|---------------------|-------------------------|--------|
-| **Req 1**: Network Security Controls | NetworkPolicy, Calico, Egress Firewall | ✅ |
-| **Req 2**: Secure Configurations | CIS Benchmarks, SCC, Machine Config | ✅ |
-| **Req 3**: Protect Stored Data | LUKS2, etcd Encryption, Vault | ✅ |
-| **Req 4**: Encrypt Transmissions | TLS 1.3, mTLS via Service Mesh | ✅ |
-| **Req 5**: Malware Protection | ACS Runtime, Falco, Image Scanning | ✅ |
-| **Req 6**: Secure Development | Tekton SAST/DAST, Signed Images | ✅ |
-| **Req 7**: Restrict Access | RBAC, Namespace Isolation, JIT | ✅ |
-| **Req 8**: Identify Users | OIDC/LDAP, MFA, Token Rotation | ✅ |
-| **Req 9**: Physical Access | Cloud Provider Controls + Audit | ✅ |
-| **Req 10**: Log & Monitor | EFK Stack, Prometheus, Audit Logs | ✅ |
-| **Req 11**: Test Security | Compliance Operator, CIS Scans | ✅ |
-| **Req 12**: Security Policies | Policy-as-Code, GitOps Enforcement | ✅ |
-
----
-
-## Interactive GUI
-
-The dashboard includes a login screen for access control:
-
-| Credential | Value |
-|------------|-------|
-| **Username** | `admin` |
-| **Password** | `OCP@Secure2025` |
-
-Features include compliance radar chart, risk distribution doughnut, control coverage by domain, and full architecture visualization.
-
-### Launch
-
-The blueprint includes an interactive web dashboard for visualizing the architecture and tracking compliance:
-
-**Live Demo**: [https://siteq8.github.io/openshift/gui/](https://siteq8.github.io/openshift/gui/)
-
-### Demo data
-
-The scores, coverage figures, risks and status values in the dashboard are hardcoded samples that only show how the blueprint is meant to be tracked. Every brand, domain and organisation in them is fictional.
-
-Features:
-- Interactive architecture topology viewer
-- PCI DSS compliance tracker with progress indicators
-- Security control inventory with status monitoring
-- CIS Benchmark scoring dashboard
-- MITRE ATT&CK coverage heatmap
-- Network policy visualization
-- Real-time risk assessment matrix
-
----
-
-## Author
-
-**Ali AlEnezi** ([@SiteQ8](https://github.com/SiteQ8))
-
-Cybersecurity Architect | Kuwait 🇰🇼
-
-- GitHub: [github.com/SiteQ8](https://github.com/SiteQ8)
-- Email: Site@hotmail.com
-
----
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
----
-
-<p align="center">
-  <em>Securing containers, one policy at a time.</em>
-</p>
+MIT, see [LICENSE](LICENSE).

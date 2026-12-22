@@ -1,26 +1,17 @@
-# =============================================================================
-# Image Signing Configuration (Cosign/Sigstore)
-# Author: Ali AlEnezi (@SiteQ8)
-# =============================================================================
-
----
-# ClusterImagePolicy to enforce signed images
+# For the Sigstore policy controller. It looks only at namespaces that ask for it:
+#   oc label namespace pci-cde app-production policy.sigstore.dev/include=true
+# In such a namespace an image that no policy names is refused as well.
 apiVersion: policy.sigstore.dev/v1beta1
 kind: ClusterImagePolicy
 metadata:
-  name: require-signed-images
+  name: signed-by-us
 spec:
   images:
-    - glob: "quay.io/enterprise/**"
-    - glob: "image-registry.openshift-image-registry.svc:5000/**"
+    - glob: registry.bank.example/**
   authorities:
-    - keyless:
-        url: https://fulcio.sigstore.dev
-        identities:
-          - issuer: https://sso.enterprise.example.com
-            subject: "ci-cd@enterprise.example.com"
-    - key:
+    - name: release-checks
+      key: # what "oc get secret cosign -n ci-cd -o jsonpath='{.data.cosign\.pub}' | base64 -d" prints
         data: |
           -----BEGIN PUBLIC KEY-----
-          <COSIGN_PUBLIC_KEY>
+          put your public key here
           -----END PUBLIC KEY-----

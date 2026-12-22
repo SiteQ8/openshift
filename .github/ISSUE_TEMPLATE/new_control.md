@@ -1,12 +1,15 @@
 ---
-name: New Security Control
-about: Suggest a new hardening control
-title: '[CONTROL] '
+name: Something is missing
+about: A setting or a requirement that belongs here
+title: ''
 labels: enhancement
 assignees: SiteQ8
 ---
-## Control ID (CIS/NIST/PCI)
-## Security Domain
-## Description
-## YAML Manifest (if applicable)
-## References
+
+**What it protects against**
+
+**The requirement, if there is one**
+
+**What it can break**
+
+**A manifest, if you have one**

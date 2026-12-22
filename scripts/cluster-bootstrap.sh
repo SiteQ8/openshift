@@ -1,56 +1,66 @@
-#!/bin/bash
-# =============================================================================
-# OpenShift Cluster Security Bootstrap
-# Author: Ali AlEnezi (@SiteQ8)
-# Run this after initial cluster installation
-# =============================================================================
+#!/usr/bin/env bash
+# Applies the parts of the blueprint that need no operator, in the order they depend on
+# each other. With no option it changes nothing: the cluster is asked to check each file.
+#
+#   scripts/cluster-bootstrap.sh            check, change nothing
+#   scripts/cluster-bootstrap.sh --apply    apply, after you confirm the name of the cluster
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
-set -euo pipefail
+files=(
+  policies/pod-security.yaml          # the namespaces come first, the rest lives in them
+  pci-dss/cde-namespace.yaml
+  rbac/service-accounts.yaml
+  rbac/cluster-roles.yaml
+  rbac/namespace-roles.yaml
+  pci-dss/access-controls.yaml
+  hardening/scc-profiles.yaml
+  policies/network-policies.yaml
+  network/egress-firewall.yaml
+  network/ingress-config.yaml
+  hardening/cluster-hardening.yaml    # last: the API servers restart after it
+)
 
-echo "╔══════════════════════════════════════════════════════════════╗"
-echo "║       OpenShift Security Bootstrap v2.0                     ║"
-echo "║       Author: Ali AlEnezi (@SiteQ8)                        ║"
-echo "╚══════════════════════════════════════════════════════════════╝"
-echo ""
+apply=no
+case "${1:-}" in
+  "") ;;
+  --apply) apply=yes ;;
+  -h | --help) sed -n '2,6p' "$0" | cut -c3-; exit 0 ;;
+  *) echo "Unknown option: $1" >&2; exit 2 ;;
+esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+command -v oc >/dev/null || { echo "oc is not installed" >&2; exit 2; }
+server=$(oc whoami --show-server 2>/dev/null) && user=$(oc whoami 2>/dev/null) ||
+  { echo "Not signed in to a cluster. Run oc login first." >&2; exit 2; }
+echo "Cluster: $server"
+echo "User:    $user"
+echo
 
-echo "[1/9] Applying cluster hardening..."
-oc apply -f "$SCRIPT_DIR/hardening/cluster-hardening.yaml"
+mode=(--dry-run=server)
+if [ "$apply" = yes ]; then
+  read -r -p "Type the address of the cluster to apply to it: " answer
+  [ "$answer" = "$server" ] || { echo "Not the same address, nothing was changed."; exit 1; }
+  mode=()
+fi
 
-echo "[2/9] Applying Security Context Constraints..."
-oc apply -f "$SCRIPT_DIR/hardening/scc-profiles.yaml"
+failed=0
+for file in "${files[@]}"; do
+  echo "$file"
+  oc apply "${mode[@]+"${mode[@]}"}" -f "$file" 2>&1 | sed 's/^/  /'
+  if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+    failed=$((failed + 1))
+    [ "$apply" = yes ] && { echo; echo "Stopped at $file. What stands above it was applied, and perhaps a part of it."; exit 1; }
+  fi
+done
 
-echo "[3/9] Enabling etcd encryption..."
-oc apply -f "$SCRIPT_DIR/hardening/etcd-encryption.yaml"
-
-echo "[4/9] Applying network policies..."
-oc apply -f "$SCRIPT_DIR/policies/network-policies.yaml"
-
-echo "[5/9] Configuring egress firewall..."
-oc apply -f "$SCRIPT_DIR/network/egress-firewall.yaml"
-
-echo "[6/9] Setting up RBAC..."
-oc apply -f "$SCRIPT_DIR/rbac/cluster-roles.yaml"
-oc apply -f "$SCRIPT_DIR/rbac/service-accounts.yaml"
-
-echo "[7/9] Creating PCI CDE environment..."
-oc apply -f "$SCRIPT_DIR/pci-dss/cde-namespace.yaml"
-oc apply -f "$SCRIPT_DIR/pci-dss/access-controls.yaml"
-
-echo "[8/9] Deploying monitoring..."
-oc apply -f "$SCRIPT_DIR/monitoring/prometheus-rules.yaml"
-oc apply -f "$SCRIPT_DIR/monitoring/audit-policy.yaml"
-
-echo "[9/9] Generating node hardening configs..."
-bash "$SCRIPT_DIR/hardening/node-hardening.sh"
-
-echo ""
-echo "✅ Security bootstrap complete!"
-echo ""
-echo "Next steps:"
-echo "  1. Configure OAuth: oc apply -f rbac/oauth-config.yaml"
-echo "  2. Remove kubeadmin: oc delete secret kubeadmin -n kube-system"
-echo "  3. Deploy service mesh: oc apply -f network/service-mesh.yaml"
-echo "  4. Install OPA Gatekeeper and apply constraints"
-echo "  5. Run compliance check: ./scripts/compliance-check.sh"
+echo
+if [ "$apply" = yes ]; then
+  echo "Applied. The encryption of etcd goes on for a while, follow it with scripts/compliance-check.sh."
+  echo "Sign in, the node settings and the parts with an operator are in docs/deployment-guide.md."
+elif [ "$failed" -gt 0 ]; then
+  echo "$failed of ${#files[@]} files were not accepted. On a new cluster that is expected for what"
+  echo "belongs in the three namespaces, until the first two files are applied."
+  exit 1
+else
+  echo "All ${#files[@]} files are accepted. Nothing was changed."
+fi

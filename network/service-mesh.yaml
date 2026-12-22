@@ -1,138 +1,81 @@
-# =============================================================================
-# Service Mesh (Istio/OSSM) Configuration
-# Author: Ali AlEnezi (@SiteQ8)
-# Standard: PCI DSS v4.0 Req 4.2.1 - Encrypt Transmissions
-# =============================================================================
+# For clusters that run OpenShift Service Mesh, with a sidecar in "web" and in
+# "payment-service". The mesh itself is installed with its operator. What it adds here is
+# the identity of the caller: the network policies let a pod in by its label, and these
+# rules by the account it runs under, proven with a certificate.
 
----
-# Service Mesh Control Plane
-apiVersion: maistra.io/v2
-kind: ServiceMeshControlPlane
-metadata:
-  name: secure-mesh
-  namespace: istio-system
-spec:
-  version: v2.4
-  security:
-    dataPlane:
-      mtls: true
-      automtls: true
-    controlPlane:
-      mtls: true
-    certificateAuthority:
-      type: Istiod
-      istiod:
-        type: PrivateKey
-        privateKey:
-          rootCADir: /etc/cacerts
-    identity:
-      type: ThirdParty
-  proxy:
-    accessLogging:
-      file:
-        name: /dev/stdout
-        encoding: JSON
-    networking:
-      dns:
-        refreshRate: 300s
-  gateways:
-    ingress:
-      service:
-        type: ClusterIP
-      volumes:
-        - volume:
-            secret:
-              secretName: istio-ingressgateway-certs
-          volumeMount:
-            mountPath: /etc/istio/ingressgateway-certs
-  tracing:
-    type: Jaeger
-    sampling: 10000  # 100% sampling for PCI audit
-  addons:
-    grafana:
-      enabled: true
-    kiali:
-      enabled: true
-    jaeger:
-      name: jaeger
-      install:
-        storage:
-          type: Elasticsearch
-          elasticsearch:
-            nodeCount: 3
-            redundancyPolicy: SingleRedundancy
-            storage:
-              size: 50Gi
-              storageClassName: ocs-storagecluster-ceph-rbd
-
----
-# Strict mTLS PeerAuthentication (mesh-wide)
+# STRICT for the CDE and not for the whole mesh: the router stands outside the mesh, so a
+# strict rule on "web" would close the public route.
 apiVersion: security.istio.io/v1beta1
 kind: PeerAuthentication
 metadata:
   name: default
-  namespace: istio-system
-spec:
-  mtls:
-    mode: STRICT
-
----
-# PCI CDE specific PeerAuthentication
-apiVersion: security.istio.io/v1beta1
-kind: PeerAuthentication
-metadata:
-  name: pci-cde-strict
   namespace: pci-cde
 spec:
   mtls:
     mode: STRICT
-  portLevelMtls:
-    8443:
-      mode: STRICT
 
 ---
-# Authorization Policy - PCI CDE access control
+# An empty policy allows nothing. The next one opens the only door.
 apiVersion: security.istio.io/v1beta1
 kind: AuthorizationPolicy
 metadata:
-  name: pci-cde-auth
+  name: allow-nothing
+  namespace: pci-cde
+spec: {}
+
+---
+# The payment service speaks TLS of its own, so the mesh sees a connection and not a
+# request. A rule on methods or paths would match nothing and shut everybody out.
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: payment-from-web
   namespace: pci-cde
 spec:
+  selector:
+    matchLabels:
+      app: payment-service
   action: ALLOW
   rules:
     - from:
         - source:
-            namespaces: ["app-production"]
-            principals: ["cluster.local/ns/app-production/sa/payment-service"]
+            principals: [cluster.local/ns/app-production/sa/web]
       to:
         - operation:
-            methods: ["POST", "GET"]
-            paths: ["/api/v1/payment/*"]
             ports: ["8443"]
 
 ---
-# Deny all other traffic to PCI CDE
-apiVersion: security.istio.io/v1beta1
-kind: AuthorizationPolicy
+# The sidecars take their certificates from istiod. Under the default deny they cannot
+# reach it, and the pods never become ready.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: pci-cde-deny-all
-  namespace: pci-cde
+  name: sidecar-to-istiod
+  namespace: app-production
 spec:
-  action: DENY
-  rules:
-    - from:
-        - source:
-            notNamespaces: ["app-production", "istio-system"]
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: istio-system
+      ports:
+        - {protocol: TCP, port: 15012}
 
 ---
-# Service Mesh Member Roll
-apiVersion: maistra.io/v1
-kind: ServiceMeshMemberRoll
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: default
-  namespace: istio-system
+  name: sidecar-to-istiod
+  namespace: pci-cde
 spec:
-  members:
-    - app-production
-    - pci-cde
-    - app-staging
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: istio-system
+      ports:
+        - {protocol: TCP, port: 15012}

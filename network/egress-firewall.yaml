@@ -1,133 +1,43 @@
-# =============================================================================
-# Egress Firewall Configuration
-# Author: Ali AlEnezi (@SiteQ8)
-# Standard: PCI DSS v4.0 Req 1.3.2 - Outbound CDE Traffic Restriction
-# =============================================================================
+# What may leave the cluster. The rules are read from the top and the first that fits is
+# taken. OVN-Kubernetes accepts one firewall in a namespace and only under the name
+# "default". It looks at traffic that leaves the cluster, never at traffic between pods.
 
----
-# Production namespace egress firewall
+# The web front talks to the payment service and to nobody outside.
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: production-egress
+  name: default
   namespace: app-production
 spec:
   egress:
-    # Allow DNS
-    - type: Allow
-      to:
-        cidrSelector: 10.0.0.0/8
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    # Allow internal cluster communication
-    - type: Allow
-      to:
-        cidrSelector: 172.30.0.0/16
-    # Allow access to internal databases
-    - type: Allow
-      to:
-        cidrSelector: 10.10.0.0/16
-      ports:
-        - protocol: TCP
-          port: 5432
-        - protocol: TCP
-          port: 6379
-    # Allow HTTPS to specific external services
-    - type: Allow
-      to:
-        dnsName: api.payment-gateway.example.com
-      ports:
-        - protocol: TCP
-          port: 443
-    # Allow access to Vault
-    - type: Allow
-      to:
-        dnsName: vault.enterprise.example.com
-      ports:
-        - protocol: TCP
-          port: 8200
-    # Deny all other egress
     - type: Deny
       to:
         cidrSelector: 0.0.0.0/0
 
 ---
-# PCI CDE namespace - Maximum egress restriction
+# Three destinations for the CDE. Put yours in their place.
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: pci-cde-egress
+  name: default
   namespace: pci-cde
-  labels:
-    compliance.pci-dss/requirement: "1.3.2"
 spec:
   egress:
-    # Allow DNS (internal only)
     - type: Allow
       to:
-        cidrSelector: 10.0.0.0/8
+        dnsName: api.processor.example
       ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    # Allow cluster service network
+        - {protocol: TCP, port: 443}
     - type: Allow
       to:
-        cidrSelector: 172.30.0.0/16
-    # Allow payment processor ONLY
-    - type: Allow
-      to:
-        dnsName: secure-api.payment-processor.example.com
+        dnsName: vault.bank.example
       ports:
-        - protocol: TCP
-          port: 443
-    # Allow Vault for secrets
+        - {protocol: TCP, port: 8200}
     - type: Allow
       to:
-        dnsName: vault.enterprise.example.com
+        cidrSelector: 192.0.2.10/32 # the database
       ports:
-        - protocol: TCP
-          port: 8200
-    # DENY ALL other egress - no internet access from CDE
-    - type: Deny
-      to:
-        cidrSelector: 0.0.0.0/0
-
----
-# Management namespace egress
-apiVersion: k8s.ovn.org/v1
-kind: EgressFirewall
-metadata:
-  name: management-egress
-  namespace: openshift-monitoring
-spec:
-  egress:
-    # Allow internal monitoring targets
-    - type: Allow
-      to:
-        cidrSelector: 10.0.0.0/8
-    # Allow cluster network
-    - type: Allow
-      to:
-        cidrSelector: 172.30.0.0/16
-    # Allow alerting endpoints
-    - type: Allow
-      to:
-        dnsName: pagerduty.com
-      ports:
-        - protocol: TCP
-          port: 443
-    - type: Allow
-      to:
-        dnsName: events.pagerduty.com
-      ports:
-        - protocol: TCP
-          port: 443
-    # Deny all other
+        - {protocol: TCP, port: 5432}
     - type: Deny
       to:
         cidrSelector: 0.0.0.0/0

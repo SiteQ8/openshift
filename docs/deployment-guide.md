@@ -1,239 +1,108 @@
-# OpenShift Secure Deployment Guide
+# Putting it in place
 
-## Prerequisites
+Begin with a cluster you can afford to lose. The order below matters, and so does the
+column on what each step can break.
 
-### Infrastructure Requirements
+## Before
 
-| Component | Minimum | Recommended (Production) |
-|-----------|---------|-------------------------|
-| Control Plane Nodes | 3 | 3 (dedicated, multi-AZ) |
-| Worker Nodes | 3 | 6+ (auto-scaled) |
-| Infrastructure Nodes | 0 | 3 (dedicated) |
-| PCI CDE Nodes | 0 | 2+ (dedicated, tainted) |
-| vCPU per Master | 4 | 8 |
-| RAM per Master | 16 GB | 32 GB |
-| vCPU per Worker | 4 | 16 |
-| RAM per Worker | 16 GB | 64 GB |
-| Storage (etcd) | 40 GB SSD | 120 GB NVMe |
-| Network | 1 Gbps | 10 Gbps |
+- OpenShift 4.14 or newer with OVN-Kubernetes, which is the default network
+- `oc`, signed in as an administrator of the cluster, and `jq`
+- An etcd backup, as in [dr-runbook.md](../disaster-recovery/dr-runbook.md)
+- The names changed to yours: `bank.example`, `processor.example`, `192.0.2.10`, and the
+  groups in `rbac/` and `pci-dss/access-controls.yaml`
 
-### Software Requirements
-
-- Red Hat OpenShift Container Platform 4.12+
-- Red Hat Enterprise Linux CoreOS (RHCOS)
-- `oc` CLI v4.12+
-- `helm` v3.x
-- `kustomize` v5.x
-- HashiCorp Vault 1.12+
-- Git 2.x
-
----
-
-## Phase 1: Pre-Installation Security Hardening
-
-### 1.1 Enable FIPS Mode
-
-```yaml
-# install-config.yaml
-apiVersion: v1
-metadata:
-  name: secure-cluster
-fips: true
-baseDomain: enterprise.example.com
-compute:
-  - name: worker
-    replicas: 3
-    hyperthreading: Enabled
-controlPlane:
-  name: master
-  replicas: 3
-networking:
-  networkType: OVNKubernetes
-  clusterNetwork:
-    - cidr: 10.128.0.0/14
-      hostPrefix: 23
-  serviceNetwork:
-    - 172.30.0.0/16
-platform:
-  # Configure per your cloud provider
-```
-
-### 1.2 Configure Disk Encryption
-
-```yaml
-# MachineConfig for LUKS encryption
-apiVersion: machineconfiguration.openshift.io/v1
-kind: MachineConfig
-metadata:
-  name: worker-luks-encryption
-  labels:
-    machineconfiguration.openshift.io/role: worker
-spec:
-  config:
-    ignition:
-      version: 3.2.0
-    storage:
-      luks:
-        - name: root
-          device: /dev/disk/by-partlabel/root
-          clevis:
-            tang:
-              - url: https://tang.enterprise.example.com
-                thumbprint: <TANG_THUMBPRINT>
-```
-
----
-
-## Phase 2: Post-Installation Hardening
-
-### 2.1 Apply Security Context Constraints
+## 1. What needs no operator
 
 ```bash
-# Apply restrictive SCCs
-oc apply -f hardening/scc-profiles.yaml
-
-# Verify no pods run as privileged
-oc get pods --all-namespaces -o json | \
-  jq '.items[] | select(.spec.containers[].securityContext.privileged==true) | .metadata.name'
+scripts/cluster-bootstrap.sh            # the cluster checks each file, nothing changes
+oc apply -f policies/pod-security.yaml -f pci-dss/cde-namespace.yaml
+scripts/cluster-bootstrap.sh            # now every file should be accepted
+scripts/cluster-bootstrap.sh --apply
 ```
 
-### 2.2 Configure Authentication
+| Step | What it can break | How to see it | How to go back |
+| --- | --- | --- | --- |
+| Pod Security labels | Pods that run as root do not start any more | `oc get events -A` with `violates PodSecurity` | Set `enforce` to `baseline` |
+| Default deny | A connection nobody wrote down | The pod times out, and works again without the policy | Add the missing policy |
+| Egress firewall | A destination that changed its name | The same, for a name outside | Add the name above the last rule |
+| Projects by request only | People who made their own projects | They tell you | `oc adm policy add-cluster-role-to-group self-provisioner system:authenticated:oauth` |
+| Audit profile, TLS, etcd | Old clients without TLS 1.2. The API servers restart one after another | `oc get clusteroperators` | Set `encryption.type` to `identity` and wait |
+
+## 2. Signing in
+
+Do this with a second terminal that stays signed in as an administrator.
 
 ```bash
-# Apply OAuth configuration
+oc create secret generic oidc-client -n openshift-config --from-literal=clientSecret=...
 oc apply -f rbac/oauth-config.yaml
-
-# Remove default kubeadmin
-oc delete secret kubeadmin -n kube-system
+oc get clusteroperator authentication -w
 ```
 
-### 2.3 Enable etcd Encryption
+Sign in through the identity provider, give your administrators their role through a
+group, and check that one of them really has it. Only then remove the first account:
 
 ```bash
-# Apply encryption configuration
-oc apply -f hardening/etcd-encryption.yaml
-
-# Monitor encryption migration
-oc get openshiftapiserver -o=jsonpath='{range .items[0].status.conditions[?(@.type=="Encrypted")]}{.reason}{"\n"}{.message}{"\n"}'
+oc adm policy add-cluster-role-to-group cluster-admin platform-team
+oc auth can-i '*' '*' --all-namespaces      # as one of them, must say yes
+oc delete secret kubeadmin -n kube-system   # this cannot be undone
 ```
 
----
-
-## Phase 3: Network Security Setup
-
-### 3.1 Default Deny All
+## 3. The nodes
 
 ```bash
-# Apply default deny policies to all namespaces
-oc apply -f policies/network-policies.yaml
+oc label node <node> node-role.kubernetes.io/pci-cde=""
+oc adm taint node <node> pci-cde=true:NoSchedule
+
+hardening/node-hardening.sh node-configs
+oc apply -f node-configs/99-worker-sysctl.yaml     # one file first
+oc get machineconfigpool worker -w                 # every node restarts, one at a time
 ```
 
-### 3.2 Deploy Service Mesh
+If a node does not come back, `oc delete machineconfig 99-worker-sysctl` puts the pool on
+its way to the old settings.
+
+## 4. The parts with an operator
+
+Install each operator first, then apply its file. None depends on another.
+
+| File | Needs | Note |
+| --- | --- | --- |
+| `policies/gatekeeper-templates.yaml`, then `policies/opa-constraints.yaml` | Gatekeeper | Read `oc get constraints` for a week before you change `dryrun` to `deny` |
+| `policies/kyverno-policies.yaml` | Kyverno 1.13 | In place of the project template, or beside it |
+| `network/service-mesh.yaml` | OpenShift Service Mesh | Only after both workloads have their sidecar |
+| `monitoring/prometheus-rules.yaml` | Monitoring of user projects | Set `enableUserWorkload: true` in the config map `cluster-monitoring-config`. Edit the map and do not replace it, it holds your other settings |
+| `monitoring/falco-rules.yaml` | Helm | These are values for the chart, the command is in the file |
+| `ci-cd/tekton-pipeline.yaml` | OpenShift Pipelines | Run it with the account `release-checks` |
+| `ci-cd/image-signing.yaml` | Sigstore policy controller | Label the namespaces last. From then on, what is not signed does not start |
+| `ci-cd/argocd-config.yaml` | OpenShift GitOps | Its controller needs rights on these kinds: `oc adm policy add-cluster-role-to-user cluster-security-admin -z openshift-gitops-argocd-application-controller -n openshift-gitops` |
+| `disaster-recovery/velero-config.yaml` | OADP | The secret `cloud-credentials` first |
+
+## 5. Looking at the result
 
 ```bash
-# Install Operators
-oc apply -f network/service-mesh.yaml
-
-# Verify mTLS enforcement
-oc get peerauthentication --all-namespaces
+scripts/compliance-check.sh                        # what is set and what is not
+scripts/security-audit.sh > review.txt             # what a person has to judge
 ```
 
-### 3.3 Configure Egress Controls
+Then try what should fail. Keep the labels in the first line: without them the copy of the
+pod falls under the default deny alone, and the test passes whatever your other rules say.
 
 ```bash
-# Apply egress firewall rules
-oc apply -f network/egress-firewall.yaml
+oc debug deployment/web -n app-production --keep-labels -- curl -m 5 https://example.com   # must time out
+oc auth can-i create pods/exec -n pci-cde --as=somebody --as-group=cde-operators           # must say no
 ```
 
----
+## Settings that look like hardening and stop a cluster
 
-## Phase 4: PCI CDE Environment Setup
+Each of these was in the first version of this blueprint, and each reads well in a list of
+controls. They are kept here because they are easy to write again.
 
-### 4.1 Create Dedicated CDE Namespace
-
-```bash
-# Create and configure PCI CDE namespace
-oc apply -f pci-dss/cde-namespace.yaml
-
-# Verify isolation
-oc describe namespace pci-cde
-```
-
-### 4.2 Taint CDE Nodes
-
-```bash
-# Taint dedicated PCI nodes
-oc adm taint nodes <node-name> pci-cde=true:NoSchedule
-
-# Label PCI nodes
-oc label nodes <node-name> node-role.kubernetes.io/pci-cde=true
-```
-
----
-
-## Phase 5: Monitoring & Compliance
-
-### 5.1 Deploy Security Monitoring
-
-```bash
-# Apply Prometheus alerting rules
-oc apply -f monitoring/prometheus-rules.yaml
-
-# Deploy Falco
-oc apply -f monitoring/falco-rules.yaml
-
-# Configure audit policy
-oc apply -f monitoring/audit-policy.yaml
-```
-
-### 5.2 Run Initial Compliance Scan
-
-```bash
-# Execute compliance check
-chmod +x scripts/compliance-check.sh
-./scripts/compliance-check.sh
-
-# Review results
-cat /tmp/openshift-compliance-report.txt
-```
-
----
-
-## Phase 6: CI/CD Pipeline Security
-
-### 6.1 Deploy Secure Pipeline
-
-```bash
-# Install Tekton pipeline
-oc apply -f ci-cd/tekton-pipeline.yaml
-
-# Configure ArgoCD
-oc apply -f ci-cd/argocd-config.yaml
-
-# Setup image signing
-oc apply -f ci-cd/image-signing.yaml
-```
-
----
-
-## Validation Checklist
-
-- [ ] FIPS mode enabled on all nodes
-- [ ] etcd encryption verified
-- [ ] kubeadmin removed
-- [ ] LDAP/OIDC authentication working
-- [ ] MFA enforced for all users
-- [ ] Default deny NetworkPolicies in all namespaces
-- [ ] Service mesh with mTLS operational
-- [ ] Egress firewall rules applied
-- [ ] PCI CDE namespace isolated with dedicated nodes
-- [ ] Prometheus alerting configured
-- [ ] Falco runtime detection active
-- [ ] Audit logging enabled and forwarded
-- [ ] CI/CD pipeline with image scanning operational
-- [ ] Backup and DR procedures tested
-- [ ] Compliance scan passing
-
----
-
-*Document Version: 2.0 | Last Updated: March 2026 | Author: Ali AlEnezi*
+| It says | It does |
+| --- | --- |
+| `net.ipv4.ip_forward = 0` on the nodes | The node stops routing for its pods. The benchmark for a Linux server asks for it, and a node is a router |
+| DNS allowed on port 53 | Names stop resolving. The DNS pods listen on 5353, and the policy sees the port after the service has translated it |
+| A policy that allows everything except the metadata address | Everything is open again. Policies add up, so the exception forbids nothing |
+| A default deny for `all()` in Calico, or a registry rule for every namespace | The pods of the platform are cut off or refused, and the next upgrade does not finish |
+| A role with a second rule whose verbs are `[]`, to take a right away | The API server refuses the role. Without that rule, `resources: ["*"]` reads every secret |
+| Encryption in one file and the audit profile in another, both for `APIServer/cluster` | Applying the second removes the first |
+| Admission rules set to refuse from the first day | What was running keeps running, and does not start again after the next restart of its node |

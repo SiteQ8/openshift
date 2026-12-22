@@ -1,228 +1,115 @@
-#!/bin/bash
-# =============================================================================
-# OpenShift Security Compliance Check Script
-# Author: Ali AlEnezi (@SiteQ8)
-# Checks: CIS Benchmark, PCI DSS v4.0, NIST SP 800-53
-# =============================================================================
+#!/usr/bin/env bash
+# Compares a running cluster with what this blueprint sets. It reads and changes nothing.
+#
+#   scripts/compliance-check.sh
+#
+# PASS     as the blueprint has it
+# FAIL     otherwise
+# UNKNOWN  your account may not read it, so nothing is said about it
+#
+# Ends with 0 when everything passes, 1 when something fails or is unknown, 2 when it
+# could not run. A pass says that a setting is in place, not that a requirement is met.
+set -uo pipefail
 
-set -euo pipefail
+for tool in oc jq; do
+  command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 2; }
+done
+oc whoami >/dev/null 2>&1 || { echo "Not signed in to a cluster. Run oc login first." >&2; exit 2; }
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+errors=$(mktemp)
+trap 'rm -f "$errors"' EXIT
+pass=0 fail=0 unknown=0
 
-PASS=0
-FAIL=0
-WARN=0
-REPORT="/tmp/openshift-compliance-report.txt"
-
-echo "╔══════════════════════════════════════════════════════════════╗"
-echo "║     OpenShift Security Compliance Scanner v2.0              ║"
-echo "║     Author: Ali AlEnezi (@SiteQ8)                          ║"
-echo "║     Standards: CIS Benchmark | PCI DSS v4.0 | NIST 800-53 ║"
-echo "╚══════════════════════════════════════════════════════════════╝"
-echo ""
-echo "Scan started: $(date)" | tee "$REPORT"
-echo "=============================================" | tee -a "$REPORT"
-
-check() {
-  local desc="$1"
-  local result="$2"
-  local ref="$3"
-  
-  if [ "$result" = "PASS" ]; then
-    echo -e "  ${GREEN}[PASS]${NC} $desc ($ref)" | tee -a "$REPORT"
-    ((PASS++))
-  elif [ "$result" = "FAIL" ]; then
-    echo -e "  ${RED}[FAIL]${NC} $desc ($ref)" | tee -a "$REPORT"
-    ((FAIL++))
-  else
-    echo -e "  ${YELLOW}[WARN]${NC} $desc ($ref)" | tee -a "$REPORT"
-    ((WARN++))
+# an object as JSON, null when the cluster does not have it, "error" when it cannot be read
+object() {
+  local out
+  if out=$(oc get "$@" -o json 2>"$errors"); then printf '%s' "$out"
+  elif grep -qiE "not found|doesn't have a resource type" "$errors"; then printf 'null'
+  else printf '"error"'
   fi
 }
 
-# ─── 1. Authentication & Access ─────────────────────────────────
-echo ""
-echo -e "${BLUE}[1/8] Authentication & Access Controls${NC}" | tee -a "$REPORT"
-
-# Check kubeadmin removed
-if oc get secret kubeadmin -n kube-system 2>/dev/null; then
-  check "kubeadmin account removed" "FAIL" "CIS 3.1.1 / PCI 8.2.2"
-else
-  check "kubeadmin account removed" "PASS" "CIS 3.1.1 / PCI 8.2.2"
-fi
-
-# Check OAuth configured
-OAUTH_IDP=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders}' 2>/dev/null || echo "")
-if [ -n "$OAUTH_IDP" ] && [ "$OAUTH_IDP" != "null" ]; then
-  check "Identity provider configured" "PASS" "PCI 8.2.1"
-else
-  check "Identity provider configured" "FAIL" "PCI 8.2.1"
-fi
-
-# Check token timeout
-TOKEN_TIMEOUT=$(oc get oauth cluster -o jsonpath='{.spec.tokenConfig.accessTokenInactivityTimeout}' 2>/dev/null || echo "")
-if [ -n "$TOKEN_TIMEOUT" ]; then
-  check "Token inactivity timeout configured" "PASS" "PCI 8.2.8"
-else
-  check "Token inactivity timeout configured" "WARN" "PCI 8.2.8"
-fi
-
-# ─── 2. Network Security ────────────────────────────────────────
-echo ""
-echo -e "${BLUE}[2/8] Network Security Controls${NC}" | tee -a "$REPORT"
-
-# Check default NetworkPolicies
-NS_WITHOUT_NETPOL=0
-for ns in $(oc get namespaces -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep -v '^openshift-' | grep -v '^kube-'); do
-  NETPOL_COUNT=$(oc get networkpolicies -n "$ns" --no-headers 2>/dev/null | wc -l)
-  if [ "$NETPOL_COUNT" -eq 0 ]; then
-    ((NS_WITHOUT_NETPOL++))
+# text, requirement of PCI DSS, JSON, a filter for jq that gives true when all is well
+check() {
+  local word
+  if [ "$3" = '"error"' ]; then word=UNKNOWN; unknown=$((unknown + 1))
+  elif [ "$(jq -r "$4" <<<"$3" 2>/dev/null)" = true ]; then word=PASS; pass=$((pass + 1))
+  else word=FAIL; fail=$((fail + 1))
   fi
-done
+  printf '  %-8s %-64s %s\n' "$word" "$1" "$2"
+}
 
-if [ "$NS_WITHOUT_NETPOL" -eq 0 ]; then
-  check "All namespaces have NetworkPolicies" "PASS" "PCI 1.2.1"
-else
-  check "All namespaces have NetworkPolicies ($NS_WITHOUT_NETPOL missing)" "FAIL" "PCI 1.2.1"
+# names under a line that did not pass
+list() { [ -n "$1" ] && sed 's/^/             /' <<<"$1"; }
+
+echo "Cluster: $(oc whoami --show-server)"
+echo "Date:    $(date -u '+%Y-%m-%d %H:%M UTC')"
+
+echo
+echo "Sign in"
+kubeadmin=$(oc get secret kubeadmin -n kube-system -o name 2>"$errors" | jq -R . )
+[ -z "$kubeadmin" ] && { grep -qi 'not found' "$errors" && kubeadmin=null || kubeadmin='"error"'; }
+check "The account kubeadmin is gone" 2.2.2 "$kubeadmin" '. == null'
+oauth=$(object oauth cluster)
+check "People sign in through OpenID Connect and no other way" 8.4.2 "$oauth" \
+  '(.spec.identityProviders // []) | length > 0 and all(.type == "OpenID")'
+check "A session ends after fifteen idle minutes" 8.2.8 "$oauth" \
+  '[(.spec.tokenConfig.accessTokenInactivityTimeout // "") | scan("([0-9]+)([hms])") | (.[0] | tonumber) * {"h": 3600, "m": 60, "s": 1}[.[1]]] | add // 0 | . > 0 and . <= 900'
+check "Nobody makes projects for themselves" 7.2.2 "$(object clusterrolebinding self-provisioners)" \
+  '. == null or ((.subjects // []) | length == 0)'
+
+echo
+echo "API server and etcd"
+api=$(object apiserver cluster)
+check "The bodies of changes are in the audit log" 10.2.1 "$api" '.spec.audit.profile | IN("WriteRequestBodies", "AllRequestBodies")'
+check "TLS 1.2 is the oldest version" 4.2.1 "$api" '(.spec.tlsSecurityProfile.type // "Intermediate") | IN("Intermediate", "Modern")'
+check "etcd is set to be encrypted" 3.6.1 "$api" '.spec.encryption.type | IN("aesgcm", "aescbc")'
+check "and what was in it before is encrypted as well" 3.6.1 "$(object kubeapiserver cluster)" \
+  'any(.status.conditions[]?; .type == "Encrypted" and .reason == "EncryptionCompleted")'
+forwarder=$(object clusterlogforwarder.observability.openshift.io -A)
+[ "$forwarder" = null ] && forwarder=$(object clusterlogforwarder.logging.openshift.io -A)
+check "The audit log is forwarded out of the cluster" 10.3.3 "$forwarder" 'any(.items[]?.spec.pipelines[]?; .inputRefs | index("audit") != null)'
+
+echo
+echo "Network"
+spaces=$(object namespaces)
+policies=$(object networkpolicies.networking.k8s.io -A)
+open='"error"'
+if [ "$spaces" != '"error"' ] && [ "$policies" != '"error"' ]; then
+  # both lists can be long, so they go in as files and not on the command line
+  open=$(jq -s '.[0] as $n | .[1] as $p
+    | [$p.items[] | select(.spec.podSelector == {} and ((.spec.policyTypes // []) | sort) == ["Egress", "Ingress"]
+      and ((.spec.ingress // []) | length) == 0 and ((.spec.egress // []) | length) == 0) | .metadata.namespace] as $closed
+    | [$n.items[].metadata.name | select(test("^(default|openshift|openshift-.*|kube-.*)$") | not)] - $closed' <(printf '%s' "$spaces") <(printf '%s' "$policies"))
 fi
+check "Every namespace starts from a default deny" 1.3.1 "$open" 'length == 0'
+[ "$open" != '"error"' ] && list "$(jq -r '.[]' <<<"$open")"
+check "Traffic leaves the CDE only to named destinations" 1.3.2 "$(object egressfirewall.k8s.ovn.org default -n pci-cde)" \
+  '(.spec.egress // []) | length > 1 and (last | .type == "Deny" and .to.cidrSelector == "0.0.0.0/0")'
 
-# ─── 3. Cluster Hardening ───────────────────────────────────────
-echo ""
-echo -e "${BLUE}[3/8] Cluster Hardening${NC}" | tee -a "$REPORT"
-
-# Check etcd encryption
-ETCD_ENC=$(oc get apiserver cluster -o jsonpath='{.spec.encryption.type}' 2>/dev/null || echo "")
-if [ "$ETCD_ENC" = "aesgcm" ] || [ "$ETCD_ENC" = "aescbc" ]; then
-  check "etcd encryption enabled ($ETCD_ENC)" "PASS" "PCI 3.5.1"
-else
-  check "etcd encryption enabled" "FAIL" "PCI 3.5.1"
+echo
+echo "The CDE"
+check "The namespace accepts restricted pods only" 2.2.6 "$(object namespace pci-cde)" '.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"'
+check "It has nodes of its own" 2.2.3 "$(object nodes -l node-role.kubernetes.io/pci-cde)" \
+  '(.items // []) | length > 0 and all(any(.spec.taints[]?; .key == "pci-cde" and .effect == "NoSchedule"))'
+pods=$(object pods -n pci-cde)
+check "Its pods run under the SCC pci-cde-restricted" 2.2.6 "$pods" '(.items // []) | length > 0 and all(.metadata.annotations["openshift.io/scc"] == "pci-cde-restricted")'
+[ "$pods" != '"error"' ] && list "$(jq -r '.items[]? | select(.metadata.annotations["openshift.io/scc"] != "pci-cde-restricted") | "\(.metadata.name): \(.metadata.annotations["openshift.io/scc"] // "no SCC")"' <<<"$pods")"
+admins=$(object clusterrolebindings)
+shell=$(oc adm policy who-can create pods/exec -n pci-cde -o json 2>"$errors") || shell='"error"'
+if [ "$admins" != '"error"' ] && [ "$shell" != '"error"' ]; then
+  # everybody who can, less the platform and whoever holds cluster-admin
+  shell=$(jq -s '
+    [.[0].items[] | select(.roleRef.name == "cluster-admin") | .subjects[]?
+      | if .kind == "ServiceAccount" then "system:serviceaccount:\(.namespace):\(.name)" else .name end] as $admins
+    | ((.[1].users // []) + (.[1].groups // []) - $admins)
+    | map(select(test("^system:(masters|admin|serviceaccount:(openshift|kube)-.*)") | not))' \
+    <(printf '%s' "$admins") <(printf '%s' "$shell"))
+else shell='"error"'
 fi
+check "Only administrators of the cluster can open a shell in it" 7.2.2 "$shell" 'length == 0'
+[ "$shell" != '"error"' ] && list "$(jq -r '.[]' <<<"$shell")"
 
-# Check audit logging
-AUDIT_PROFILE=$(oc get apiserver cluster -o jsonpath='{.spec.audit.profile}' 2>/dev/null || echo "")
-if [ "$AUDIT_PROFILE" = "AllRequestBodies" ] || [ "$AUDIT_PROFILE" = "WriteRequestBodies" ]; then
-  check "API server audit logging ($AUDIT_PROFILE)" "PASS" "PCI 10.2.1"
-else
-  check "API server audit logging" "FAIL" "PCI 10.2.1"
-fi
-
-# Check TLS version
-TLS_MIN=$(oc get apiserver cluster -o jsonpath='{.spec.tlsSecurityProfile.custom.minTLSVersion}' 2>/dev/null || echo "")
-if [ "$TLS_MIN" = "VersionTLS12" ] || [ "$TLS_MIN" = "VersionTLS13" ]; then
-  check "Minimum TLS version ($TLS_MIN)" "PASS" "PCI 4.2.1"
-else
-  check "Minimum TLS version" "WARN" "PCI 4.2.1"
-fi
-
-# ─── 4. Pod Security ────────────────────────────────────────────
-echo ""
-echo -e "${BLUE}[4/8] Pod Security${NC}" | tee -a "$REPORT"
-
-# Check for privileged containers
-PRIV_PODS=$(oc get pods --all-namespaces -o json 2>/dev/null | \
-  python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-count = 0
-for pod in data.get('items', []):
-  ns = pod['metadata'].get('namespace', '')
-  if ns.startswith('openshift-') or ns.startswith('kube-'):
-    continue
-  for c in pod['spec'].get('containers', []):
-    sc = c.get('securityContext', {})
-    if sc.get('privileged', False):
-      count += 1
-print(count)
-" 2>/dev/null || echo "0")
-
-if [ "$PRIV_PODS" -eq 0 ]; then
-  check "No privileged containers in user namespaces" "PASS" "CIS 5.2.1"
-else
-  check "Privileged containers found: $PRIV_PODS" "FAIL" "CIS 5.2.1"
-fi
-
-# Check self-provisioner removed
-SELF_PROV=$(oc get clusterrolebinding self-provisioners -o jsonpath='{.subjects}' 2>/dev/null || echo "null")
-if [ "$SELF_PROV" = "null" ] || [ -z "$SELF_PROV" ]; then
-  check "Self-provisioner role removed" "PASS" "CIS 5.1.1"
-else
-  check "Self-provisioner role removed" "FAIL" "CIS 5.1.1"
-fi
-
-# ─── 5. Image Security ──────────────────────────────────────────
-echo ""
-echo -e "${BLUE}[5/8] Image & Supply Chain Security${NC}" | tee -a "$REPORT"
-
-# Check for latest tag usage
-LATEST_IMGS=$(oc get pods --all-namespaces -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' 2>/dev/null | \
-  grep -c ':latest$' || echo "0")
-
-if [ "$LATEST_IMGS" -eq 0 ]; then
-  check "No containers using :latest tag" "PASS" "PCI 6.3.1"
-else
-  check "Containers using :latest tag: $LATEST_IMGS" "WARN" "PCI 6.3.1"
-fi
-
-# ─── 6. Monitoring ──────────────────────────────────────────────
-echo ""
-echo -e "${BLUE}[6/8] Monitoring & Logging${NC}" | tee -a "$REPORT"
-
-# Check Prometheus running
-PROM_PODS=$(oc get pods -n openshift-monitoring -l app.kubernetes.io/name=prometheus --no-headers 2>/dev/null | grep -c "Running" || echo "0")
-if [ "$PROM_PODS" -ge 1 ]; then
-  check "Prometheus monitoring active ($PROM_PODS pods)" "PASS" "PCI 10.4.1"
-else
-  check "Prometheus monitoring active" "FAIL" "PCI 10.4.1"
-fi
-
-# ─── 7. PCI CDE Checks ─────────────────────────────────────────
-echo ""
-echo -e "${BLUE}[7/8] PCI CDE Environment${NC}" | tee -a "$REPORT"
-
-# Check PCI CDE namespace exists
-if oc get namespace pci-cde 2>/dev/null > /dev/null; then
-  check "PCI CDE namespace exists" "PASS" "PCI 1.3.1"
-  
-  # Check PCI CDE has restricted PSS
-  PSS_ENFORCE=$(oc get namespace pci-cde -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}' 2>/dev/null || echo "")
-  if [ "$PSS_ENFORCE" = "restricted" ]; then
-    check "PCI CDE namespace enforces restricted PSS" "PASS" "PCI 2.2.4"
-  else
-    check "PCI CDE namespace enforces restricted PSS" "FAIL" "PCI 2.2.4"
-  fi
-else
-  check "PCI CDE namespace exists" "WARN" "PCI 1.3.1"
-fi
-
-# ─── 8. Admission Control ───────────────────────────────────────
-echo ""
-echo -e "${BLUE}[8/8] Admission Control & Policy Enforcement${NC}" | tee -a "$REPORT"
-
-# Check OPA Gatekeeper
-if oc get pods -n gatekeeper-system --no-headers 2>/dev/null | grep -q "Running"; then
-  check "OPA Gatekeeper operational" "PASS" "PCI 6.2.1"
-else
-  check "OPA Gatekeeper operational" "WARN" "PCI 6.2.1"
-fi
-
-# ─── Results Summary ────────────────────────────────────────────
-echo ""
-echo "=============================================" | tee -a "$REPORT"
-echo "COMPLIANCE SCAN RESULTS" | tee -a "$REPORT"
-echo "=============================================" | tee -a "$REPORT"
-echo -e "  ${GREEN}PASS: $PASS${NC}" | tee -a "$REPORT"
-echo -e "  ${RED}FAIL: $FAIL${NC}" | tee -a "$REPORT"
-echo -e "  ${YELLOW}WARN: $WARN${NC}" | tee -a "$REPORT"
-TOTAL=$((PASS + FAIL + WARN))
-SCORE=$(( (PASS * 100) / TOTAL ))
-echo "  SCORE: $SCORE% ($PASS/$TOTAL)" | tee -a "$REPORT"
-echo "" | tee -a "$REPORT"
-echo "Report saved: $REPORT"
-
-if [ "$FAIL" -gt 0 ]; then
-  exit 1
-fi
+echo
+echo "$pass pass, $fail fail, $unknown unknown"
+[ $((fail + unknown)) -eq 0 ]

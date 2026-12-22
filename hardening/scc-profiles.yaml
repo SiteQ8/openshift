@@ -1,17 +1,12 @@
-# =============================================================================
-# Security Context Constraints (SCC) Profiles
-# Author: Ali AlEnezi (@SiteQ8)
-# =============================================================================
-
----
-# PCI CDE Workload SCC - Maximum Restriction
+# The SCC of the cardholder data environment. It is restricted-v2 with one thing more: the
+# root filesystem of every container is read only. A pod asks for it by name with the
+# annotation openshift.io/required-scc, otherwise restricted-v2 may be chosen for it.
 apiVersion: security.openshift.io/v1
 kind: SecurityContextConstraints
 metadata:
   name: pci-cde-restricted
   annotations:
-    kubernetes.io/description: "Maximum restriction SCC for PCI CDE workloads"
-    compliance.pci-dss/requirement: "2.2.4,6.2.1"
+    kubernetes.io/description: restricted-v2 with a read only root filesystem
 allowHostDirVolumePlugin: false
 allowHostIPC: false
 allowHostNetwork: false
@@ -20,80 +15,46 @@ allowHostPorts: false
 allowPrivilegeEscalation: false
 allowPrivilegedContainer: false
 allowedCapabilities: []
-allowedFlexVolumes: []
-allowedUnsafeSysctls: []
 defaultAddCapabilities: []
-forbiddenSysctls:
-  - "*"
+requiredDropCapabilities: [ALL]
+readOnlyRootFilesystem: true
+runAsUser:
+  type: MustRunAsRange # the range of the namespace
 fsGroup:
   type: MustRunAs
-  ranges:
-    - min: 1000
-      max: 65534
-readOnlyRootFilesystem: true
-requiredDropCapabilities:
-  - ALL
-runAsUser:
-  type: MustRunAsRange
-  uidRangeMin: 1000
-  uidRangeMax: 65534
 seLinuxContext:
   type: MustRunAs
-seccompProfiles:
-  - runtime/default
 supplementalGroups:
-  type: MustRunAs
-  ranges:
-    - min: 1000
-      max: 65534
-volumes:
-  - configMap
-  - downwardAPI
-  - emptyDir
-  - persistentVolumeClaim
-  - projected
-  - secret
+  type: RunAsAny
+seccompProfiles: [runtime/default]
+volumes: [configMap, downwardAPI, emptyDir, persistentVolumeClaim, projected, secret]
 users: []
 groups: []
 
 ---
-# Monitoring Workload SCC
-apiVersion: security.openshift.io/v1
-kind: SecurityContextConstraints
+# An SCC does nothing until somebody may use it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
 metadata:
-  name: monitoring-scc
-  annotations:
-    kubernetes.io/description: "SCC for monitoring agents (Prometheus, node-exporter)"
-allowHostDirVolumePlugin: true
-allowHostIPC: false
-allowHostNetwork: true
-allowHostPID: true
-allowHostPorts: true
-allowPrivilegeEscalation: false
-allowPrivilegedContainer: false
-allowedCapabilities: []
-defaultAddCapabilities: []
-fsGroup:
-  type: RunAsAny
-readOnlyRootFilesystem: true
-requiredDropCapabilities:
-  - ALL
-runAsUser:
-  type: RunAsAny
-seLinuxContext:
-  type: RunAsAny
-seccompProfiles:
-  - runtime/default
-supplementalGroups:
-  type: RunAsAny
-volumes:
-  - configMap
-  - downwardAPI
-  - emptyDir
-  - hostPath
-  - persistentVolumeClaim
-  - projected
-  - secret
-users:
-  - system:serviceaccount:openshift-monitoring:prometheus-k8s
-  - system:serviceaccount:openshift-monitoring:node-exporter
+  name: use-pci-cde-restricted
+  namespace: pci-cde
+rules:
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [pci-cde-restricted]
+    verbs: [use]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: payment-service-scc
+  namespace: pci-cde
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: use-pci-cde-restricted
+subjects:
+  - kind: ServiceAccount
+    name: payment-service
+    namespace: pci-cde

@@ -1,214 +1,217 @@
-# =============================================================================
-# OpenShift Network Policies - Enterprise Security Blueprint
-# Author: Ali AlEnezi (@SiteQ8)
-# Standard: PCI DSS v4.0 Req 1 - Network Security Controls
-# =============================================================================
+# Every connection that is allowed inside the cluster, one policy for each. The three
+# default-deny policies select all pods of their namespace in both directions, so what is
+# not named here does not get through.
+#
+# Policies add up and none can forbid. One that allows "everything except this address"
+# opens everything else, so there is none of that kind here.
 
----
-# Default Deny All - Applied to every namespace
-# PCI DSS 1.2.1: Restrict inbound and outbound traffic
+# ---- app-production
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: default-deny-all
-  namespace: default
-  labels:
-    security.openshift.io/policy: "default-deny"
-    compliance.pci-dss/requirement: "1.2.1"
-  annotations:
-    description: "Default deny all ingress and egress traffic"
+  name: default-deny
+  namespace: app-production
 spec:
   podSelector: {}
-  policyTypes:
-    - Ingress
-    - Egress
+  policyTypes: [Ingress, Egress]
 
 ---
-# Allow DNS Resolution (required for all namespaces)
+# Port 5353 and not 53: the DNS pods of OpenShift listen on 5353, and a policy looks at the
+# port of the pod, after the service has translated it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-dns
-  namespace: default
-  labels:
-    security.openshift.io/policy: "dns-allow"
+  namespace: app-production
 spec:
   podSelector: {}
-  policyTypes:
-    - Egress
+  policyTypes: [Egress]
   egress:
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: openshift-dns
       ports:
-        - protocol: TCP
-          port: 53
-        - protocol: UDP
-          port: 53
+        - {protocol: UDP, port: 5353}
+        - {protocol: TCP, port: 5353}
 
 ---
-# Allow ingress from OpenShift Router only
-# PCI DSS 1.3.1: Inbound traffic to CDE restricted
+# From the router to the web front. Where the router runs on the network of its host, as it
+# does on bare metal, use the label policy-group.network.openshift.io/host-network instead.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-from-openshift-ingress
-  namespace: default
-  labels:
-    security.openshift.io/policy: "ingress-allow"
-    compliance.pci-dss/requirement: "1.3.1"
+  name: web-from-router
+  namespace: app-production
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/component: "web"
-  policyTypes:
-    - Ingress
+      app: web
+  policyTypes: [Ingress]
   ingress:
     - from:
         - namespaceSelector:
             matchLabels:
-              network.openshift.io/policy-group: ingress
-
----
-# Allow monitoring from Prometheus
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-monitoring
-  namespace: default
-  labels:
-    security.openshift.io/policy: "monitoring-allow"
-    compliance.pci-dss/requirement: "10.4.1"
-spec:
-  podSelector: {}
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: openshift-monitoring
+              policy-group.network.openshift.io/ingress: ""
       ports:
-        - protocol: TCP
-          port: 8443
-        - protocol: TCP
-          port: 9090
+        - {protocol: TCP, port: 8443}
 
 ---
-# PCI CDE Namespace - Strict Isolation
-# PCI DSS 1.3.1, 1.3.2: Restrict CDE inbound/outbound
+# From the web front to the payment service. The other half is payment-from-web, below:
+# both ends have to agree.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: pci-cde-strict-isolation
-  namespace: pci-cde
-  labels:
-    security.openshift.io/policy: "pci-cde-isolation"
-    compliance.pci-dss/requirement: "1.3.1,1.3.2"
-  annotations:
-    description: "Strict network isolation for PCI Cardholder Data Environment"
+  name: web-to-payment
+  namespace: app-production
 spec:
-  podSelector: {}
-  policyTypes:
-    - Ingress
-    - Egress
-  ingress:
-    # Only allow traffic from designated application namespace via specific port
-    - from:
+  podSelector:
+    matchLabels:
+      app: web
+  policyTypes: [Egress]
+  egress:
+    - to:
         - namespaceSelector:
             matchLabels:
-              pci-dss/zone: "application"
+              pci-dss/zone: cde
           podSelector:
             matchLabels:
-              pci-dss/cde-access: "true"
+              app: payment-service
       ports:
-        - protocol: TCP
-          port: 8443
+        - {protocol: TCP, port: 8443}
+
+---
+# ---- pci-cde
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: pci-cde
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: pci-cde
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
   egress:
-    # Allow DNS
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: openshift-dns
       ports:
-        - protocol: TCP
-          port: 53
-        - protocol: UDP
-          port: 53
-    # Allow communication to encrypted database only
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              pci-dss/zone: "data"
-      ports:
-        - protocol: TCP
-          port: 5432  # PostgreSQL
-        - protocol: TCP
-          port: 3306  # MySQL
+        - {protocol: UDP, port: 5353}
+        - {protocol: TCP, port: 5353}
 
 ---
-# Inter-namespace communication policy (application tier)
+# The two selectors stand in one item on purpose: a web pod AND in the application zone.
+# As two items of the list they would mean one OR the other, and every pod of the zone
+# would reach the CDE.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: app-tier-policy
-  namespace: app-production
-  labels:
-    security.openshift.io/policy: "app-tier"
+  name: payment-from-web
+  namespace: pci-cde
 spec:
   podSelector:
     matchLabels:
-      tier: "application"
-  policyTypes:
-    - Ingress
-    - Egress
+      app: payment-service
+  policyTypes: [Ingress]
   ingress:
     - from:
         - namespaceSelector:
             matchLabels:
-              network-zone: "dmz"
-      ports:
-        - protocol: TCP
-          port: 8080
-  egress:
-    - to:
-        - namespaceSelector:
+              pci-dss/zone: application
+          podSelector:
             matchLabels:
-              network-zone: "data"
+              app: web
       ports:
-        - protocol: TCP
-          port: 5432
-    # Allow DNS
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: openshift-dns
-      ports:
-        - protocol: TCP
-          port: 53
-        - protocol: UDP
-          port: 53
+        - {protocol: TCP, port: 8443}
 
 ---
-# Block metadata service access (cloud environments)
+# Out of the cluster to the processor (443), Vault (8200) and the database (5432). Addresses
+# are not narrowed here, because the processor is known by name: the egress firewall of the
+# namespace does that (network/egress-firewall.yaml). A connection has to pass both.
+# The two ranges are the pod and service networks of a default installation:
+#   oc get network cluster -o jsonpath='{.spec}'
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: deny-metadata-service
-  namespace: default
-  labels:
-    security.openshift.io/policy: "block-metadata"
-  annotations:
-    description: "Block access to cloud metadata services (SSRF prevention)"
+  name: payment-to-outside
+  namespace: pci-cde
 spec:
-  podSelector: {}
-  policyTypes:
-    - Egress
+  podSelector:
+    matchLabels:
+      app: payment-service
+  policyTypes: [Egress]
   egress:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            except:
-              - 169.254.169.254/32  # AWS/GCP/Azure metadata
-              - 100.100.100.200/32  # Alibaba Cloud metadata
+            except: [10.128.0.0/14, 172.30.0.0/16]
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 8200}
+        - {protocol: TCP, port: 5432}
+
+---
+# ---- ci-cd
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: ci-cd
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: ci-cd
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - {protocol: UDP, port: 5353}
+        - {protocol: TCP, port: 5353}
+
+---
+# A build fetches code and images (443), and the signing step reads its key from the API
+# server, which a policy sees on the port of the node, 6443. Narrow the first range to your
+# mirror when you have one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: build-to-outside
+  namespace: ci-cd
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.128.0.0/14, 172.30.0.0/16]
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 6443}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-image-registry
+      ports:
+        - {protocol: TCP, port: 5000}
