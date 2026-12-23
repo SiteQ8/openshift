@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `tests/flows.py` works out from the policies, the route and the egress firewall which
+  connections are open and by which rule, and what stops a call. No cluster is asked
+- `tests/check.py` holds the table of connections in `docs/architecture-overview.md` to it,
+  and finds a door that one end opens and the other does not
+
 ## 3.0.0, December 2026
 
 The manifests were read again line by line. Several did not do what they said, and a few

@@ -5,9 +5,12 @@
 
 It finds what a cluster would refuse or, worse, accept: an object written twice, a role
 with no verbs, DNS on the wrong port, a policy that opens what the default deny closed.
+tests/flows.py works out from the policies who may talk to whom, and the table in the
+documentation has to say the same.
 It cannot tell whether a cluster runs well with these files. Only a test cluster can.
 """
 import base64, html.parser, json, os, pathlib, re, subprocess, sys, tempfile, yaml
+import flows
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VALUES = {"monitoring/falco-rules.yaml"}  # values for a chart, not objects
@@ -137,6 +140,18 @@ page = json.loads(re.search(r'<script type="application/json" id="rows">(.*?)</s
 plain = lambda s: s.replace("`", "")
 check([[plain(c) for c in r] for r in rows] == [[plain(c) for c in r] for r in page], "the page and pci-dss/requirement-mapping.md do not say the same")
 html.parser.HTMLParser().feed(text["gui/index.html"])
+
+# ---- the table of connections says what the policies say
+who = {"Browser": ["browser"], "Router": ["router"], "router": ["router"], "web": ["web"], "payment-service": ["payment-service"], "Both": ["web", "payment-service"],
+       "the card processor": ["processor"], "Vault": ["vault"], "the database": ["database"], "the DNS of the cluster": ["dns"]}
+told = {(a, b, int(port)) for pair, port in re.findall(r"^\| \d \| (.+?) \| (\d+) \|", text["docs/architecture-overview.md"], re.M) for left, right in [plain(pair).split(" to ")] for a in who[left] for b in who[right]}
+real = set(flows.connections())
+paid = {c for c in real if c[0] not in ("builds", "neighbour")}
+check(told == paid, f"docs/architecture-overview.md and the policies differ on {told ^ paid}")
+check({c for c in real if c[0] == "neighbour"} == {("neighbour", "dns", 5353)}, "a pod beside web may do more than ask for a name")
+check(not flows.half_open(), f"one end allows what the other does not: {flows.half_open()}")
+check(not {(a, b) for a, b, _ in real if "builds" in (a, b)} & {(a, b) for a in ("builds", "web", "payment-service") for b in ("builds", "web", "payment-service")}, "the builds are connected with the application or the CDE")
+check(flows.ask("payment-service", "elsewhere", 443)[1] == [("leaving pci-cde", ["payment-to-outside"]), ("the egress firewall of pci-cde", [])], "the CDE reaches an address that nobody named")
 
 # ---- scripts, against the stand-in
 for s in sorted((ROOT / "scripts").glob("*.sh")) + [ROOT / "hardening/node-hardening.sh"]:

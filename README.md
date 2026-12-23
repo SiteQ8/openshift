@@ -97,6 +97,15 @@ would refuse and for what it would accept to its harm: an object written twice, 
 without verbs, DNS on the wrong port, a policy that opens what the default deny closed. It
 also runs the scripts against a stand-in for `oc`.
 
+```bash
+python3 tests/flows.py                 # every open connection, and the rule that opens it
+python3 tests/flows.py web database    # may the first call the second, and what decides it
+```
+
+This one works the answers out from the policies, the route and the egress firewall. Ask it
+again after you change a policy. The check holds the table in `docs/architecture-overview.md`
+to its answers, and finds a door that is open on one side only.
+
 ## Before you use it
 
 - This version has been through that check and not through a running cluster. Begin with
