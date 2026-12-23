@@ -1,4 +1,5 @@
-Alexandria: Copyright 2022 The Alexandria Project Authors (https://github.com/Gue3bara/Alexandria)
+Schibsted Grotesk: Copyright 2023 The Schibsted-Grotesk Project Authors (https://github.com/schibsted/schibsted-grotesk)
+Geist Mono: Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

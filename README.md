@@ -1,13 +1,12 @@
-<!-- logo -->
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="about/logo-dark.svg">
-    <img src="about/logo.svg" height="84" alt="OpenShift Secure Architecture">
-  </picture>
-</p>
-<!-- /logo -->
+# <img src="about/mark.svg" width="36" height="36" alt="" align="center"> OpenShift Secure Architecture
 
-# OpenShift Secure Architecture
+<!-- film -->
+![Ten seconds of drawing: the policies are read one after another, and each connection appears on the plan as its policy opens it. Nothing was applied to a live cluster](about/flow.gif)
+
+An OpenShift setup for card payments that opens only the connections a payment needs.
+
+**[How it works](https://github.3li.info/openshift/)** | [بالعربية](#بالعربية)
+<!-- /film -->
 
 Manifests for an OpenShift cluster that takes card payments. They follow one payment from
 the browser to the card processor, open the connections it needs and keep the rest closed.
@@ -109,49 +108,41 @@ to its answers, and finds a door that is open on one side only.
 ## Before you use it
 
 - This version has been through that check and not through a running cluster. Begin with
-  `scripts/cluster-bootstrap.sh`, which changes nothing, on a cluster you can afford to lose
-- Use it only on clusters you own or have written permission to change
+  `scripts/cluster-bootstrap.sh`, which changes nothing, on a cluster you can afford to lose.
+- Use it only on clusters you own or have written permission to change.
 - It does not make a cluster compliant by itself. The mapping says for each requirement what
-  is left to you, and names those it does not touch
+  is left to you, and names those it does not touch.
 - It is independent work and represents neither Red Hat nor the PCI Security Standards
-  Council
+  Council.
 - If you applied an earlier version, read [CHANGELOG.md](CHANGELOG.md) first. Some of its
-  settings have to be taken back
+  settings have to be taken back.
 
 <!-- about -->
-## The author and the book
+## In my textbook
 
-<a href="https://cyberingulf.3li.info/"><img src="about/books-en.webp" width="360" align="right" alt="The two books standing side by side, the English textbook in front and the Arabic reference behind it"></a>
+<a href="https://cyberingulf.3li.info/"><img src="about/books-en.webp" width="280" align="right" alt="The two books standing side by side, the English textbook in front and the Arabic reference behind it"></a>
 
-OpenShift Secure Architecture is by [Ali AlEnezi](https://3li.info), a senior security architect in Kuwait who leads security architecture at one of the largest financial institutions in the country and chairs cybersecurity risk committees in the financial sector in Kuwait and the Arabian Gulf.
+Chapter 8 of my textbook, [Cybersecurity in the Gulf](https://cyberingulf.3li.info/), asks that workloads be kept apart, so that a web server in the wrong hands cannot reach the database of another application. In the drawing on its page, the web front and the database have no arrow between them.
 
-Its information is used to update his textbook, [Cybersecurity in the Gulf](https://cyberingulf.3li.info/). A mistake found in a setting is corrected in its file with the reason beside it, and the cloud chapter uses these same mistakes to explain misconfiguration. It adds:
-
-- Seven settings that look like hardening and stop a cluster, each with what it really does (chapter 8, Network and Cloud Security, Residency and Sovereignty)
-- A drawing of one payment through a cluster, with the rule that opens each connection (chapter 11, Security Architecture in Practice)
-- A table that sets beside each requirement of PCI DSS the file that serves it and what the organisation still has to do (chapter 17, Financial Services Security)
-- The etcd backup and the file beside it that holds its key, and why the two are kept apart (chapter 23, Cyber Resilience and National Strategy)
+OpenShift Secure Architecture is the work of [Ali AlEnezi](https://3li.info), a senior security architect in Kuwait. [My other tools](https://github.3li.info/)
 
 <br clear="both">
 
 <div dir="rtl">
 
-## عن الأداة والكتاب
+## بالعربية
 
-<a href="https://gulfcyber.3li.info/"><img src="about/books-ar.webp" width="360" align="left" alt="الكتابان واقفان جنبا إلى جنب، المرجع العربي في الأمام والكتاب الإنجليزي خلفه"></a>
+<!-- film-ar -->
+إعداد OpenShift لاستقبال بطاقات الدفع، لا يفتح من الاتصالات إلا ما تحتاجه العملية.
 
-ملفات إعداد لعنقود OpenShift يستقبل مدفوعات البطاقات، وهي تتبع عملية دفع واحدة من المتصفح إلى معالج البطاقات، فتفتح الاتصالات التي تحتاج إليها وتغلق ما سواها.
+**[شرحها](https://github.3li.info/openshift/ar/)**
+<!-- /film-ar -->
 
-الأداة من إعداد [علي العنزي](https://3li.info)، وهو مهندس وقيادي في أمن المعلومات يقود هندسة الأمن في إحدى كبرى المؤسسات المالية في الكويت، ويرأس لجانا لمخاطر الأمن السيبراني في القطاع المالي في الكويت والخليج العربي.
+<a href="https://gulfcyber.3li.info/"><img src="about/books-ar.webp" width="280" align="left" alt="الكتابان واقفان جنبا إلى جنب، المرجع العربي في الأمام والكتاب الإنجليزي خلفه"></a>
 
-تستخدم معلومات الأداة في تحديث كتابه [«المرجع الخليجي الشامل في الأمن السيبراني»](https://gulfcyber.3li.info/).
+يطلب فصل المعمارية الأمنية في كتابي [«المرجع الخليجي الشامل في الأمن السيبراني»](https://gulfcyber.3li.info/) تجزئة الشبكة حتى لا يصل أي مكون إلا إلى ما يحتاج إليه، والرسم في أعلى الصفحة يبين ذلك لعملية دفع واحدة.
 
-كل خطأ يظهر في إعداد يصحح في ملفه ويكتب سببه بجانبه، وبهذه الأخطاء نفسها يشرح فصل الحوسبة السحابية الإعداد الخاطئ.
-
-- جدول يضع أمام كل متطلب من PCI DSS الملف الذي يخدمه وما يبقى على الجهة أن تعمله (الفصل 4، الحوكمة والسياسات والأطر والامتثال)
-- سبعة إعدادات تبدو تحصينا وهي توقف العنقود، ومع كل إعداد ما يفعله حقا (الفصل 10، أمن الحوسبة السحابية)
-- رسم لعملية دفع واحدة داخل العنقود، ومع كل اتصال القاعدة التي تفتحه (الفصل 13، المعمارية الأمنية)
-- نسخة etcd الاحتياطية والملف الذي يحمل مفتاحها، ولماذا يحفظ كل منهما في مكان (الفصل 16، استمرارية الأعمال والتعافي من الكوارث)
+&rlm;OpenShift Secure Architecture من عمل [علي العنزي](https://3li.info)، وهو مهندس وقيادي في أمن المعلومات في الكويت، و[هذه بقية أدواتي](https://github.3li.info/ar/).
 
 <br clear="both">
 

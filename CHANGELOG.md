@@ -6,6 +6,9 @@
   connections are open and by which rule, and what stops a call. No cluster is asked
 - `tests/check.py` holds the table of connections in `docs/architecture-overview.md` to it,
   and finds a door that one end opens and the other does not
+- `gui/index.html` has a new face and begins with its table. On a phone the rows use the
+  whole width
+- A page explains the connections as a crossword: https://github.3li.info/openshift/
 
 ## 3.0.0, December 2026
 
